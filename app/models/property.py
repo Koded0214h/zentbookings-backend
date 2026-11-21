@@ -14,6 +14,7 @@ CATEGORIES = ("Rent", "Shortlet")
 # Frontend "Type" filter — free string, but these are the values we seed / derive.
 PROPERTY_TYPES = ("Monthly", "Yearly", "Nightly", "Weekly")
 CANCELLATION_POLICIES = ("Flexible", "Moderate", "Strict")
+PROPERTY_STATUSES = ("ACTIVE", "PAUSED")
 
 _PERIOD_TO_TYPE = {"Per Month": "Monthly", "Per Night": "Nightly"}
 
@@ -45,6 +46,12 @@ class Property(TimestampMixin, Base):
     full_description: Mapped[str] = mapped_column(Text, nullable=False)
     dot_color: Mapped[str] = mapped_column(String(20), nullable=False)
     category: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
+
+    # ACTIVE = listed & bookable; PAUSED = still visible to staff, hidden from the public
+    # catalogue and closed to new tours/bookings.
+    status: Mapped[str] = mapped_column(
+        String(20), default="ACTIVE", server_default="ACTIVE", index=True, nullable=False
+    )
 
     created_by_id: Mapped[str | None] = mapped_column(
         String(40), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

@@ -18,7 +18,7 @@ from app.schemas.booking import (
     GuestBookingAction,
     PaymentInit,
 )
-from app.services import audit, booking_service, oauth, payment_service
+from app.services import audit, booking_service, oauth, payment_service, staff_service
 from app.services.booking_service import BookingFilters, BookingForbidden
 from app.services.email import EmailSender, get_email_sender
 from app.services.email import templates as tmpl
@@ -95,9 +95,13 @@ async def list_bookings(
     status_: Annotated[str | None, Query(alias="status")] = None,
     property_id: Annotated[int | None, Query(alias="propertyId")] = None,
 ) -> BookingListResponse:
+    # agents only see bookings on the properties they manage; admins see everything
+    scope = (
+        await staff_service.assigned_property_ids(db, user.id) if user.role == "agent" else None
+    )
     rows, total, pages = await booking_service.list_bookings(
         db,
-        filters=BookingFilters(status=status_, property_id=property_id),
+        filters=BookingFilters(status=status_, property_id=property_id, property_ids=scope),
         owner=user,
         staff=_is_staff(user),
         page=page,

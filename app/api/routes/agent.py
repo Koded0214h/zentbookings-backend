@@ -30,10 +30,11 @@ async def my_properties(db: DbSession, user: StaffUser) -> list[PropertyOut]:
     ids = await staff_service.assigned_property_ids(db, user.id)
     if not ids:
         return []
+    # every status (incl. PAUSED) so agents can resume their own listings
     rows, _total, _pages = await property_service.list_properties(
-        db, filters=PropertyFilters(), page=1, limit=100
+        db, filters=PropertyFilters(ids=ids), page=1, limit=100, sort="newest"
     )
-    return [PropertyOut.model_validate(r) for r in rows if r.id in set(ids)]
+    return [PropertyOut.model_validate(r) for r in rows]
 
 
 @router.get("/tours", response_model=TourListResponse)

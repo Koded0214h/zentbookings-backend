@@ -115,3 +115,30 @@ class AgentProfile(TimestampMixin, Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
     )
+
+
+AGENT_APPLICATION_STATUSES = ("PENDING", "APPROVED", "REJECTED")
+
+
+class AgentApplication(TimestampMixin, Base):
+    """Public "become an agent" enquiry. Reviewed by an admin; approval is manual
+    (the admin invites the applicant via /admin/agents/invite)."""
+
+    __tablename__ = "agent_applications"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: gen_id("app"))
+    full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    phone: Mapped[str] = mapped_column(String(40), nullable=False)
+    experience: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    primary_market: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    license_number: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", index=True, nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(
+        String(40), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )

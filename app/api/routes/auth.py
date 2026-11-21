@@ -4,7 +4,17 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, Request, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -16,6 +26,7 @@ from app.core.security import create_access_token, decode_access_token
 from app.models.user import User
 from app.schemas.auth import (
     AuthResponse,
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
@@ -24,10 +35,11 @@ from app.schemas.auth import (
     RegisterResponse,
     ResendOtpRequest,
     ResetPasswordRequest,
+    UpdateProfileRequest,
     UserOut,
     VerifyOtpRequest,
 )
-from app.services import auth_service, nin_verification, oauth
+from app.services import auth_service, media, nin_verification, oauth
 from app.services.email import EmailSender, get_email_sender
 from app.services.email import templates as tmpl
 
@@ -42,6 +54,8 @@ _agent_register_limit = Depends(rate_limit("agent_register", settings.AGENT_REGI
 _forgot_limit = Depends(rate_limit("forgot_password", settings.FORGOT_PASSWORD_RATE_LIMIT))
 _otp_verify_limit = Depends(rate_limit("otp_verify", settings.OTP_VERIFY_RATE_LIMIT))
 _otp_resend_limit = Depends(rate_limit("otp_resend", settings.OTP_RESEND_RATE_LIMIT))
+_password_change_limit = Depends(rate_limit("password_change", "5/300"))
+_avatar_limit = Depends(rate_limit("avatar_upload", "10/300"))
 
 
 def _auth_response(user: User) -> AuthResponse:
@@ -226,6 +240,58 @@ async def logout(
 @router.get("/me", response_model=UserOut)
 async def me(user: CurrentUser) -> UserOut:
     return UserOut.model_validate(user)
+
+
+@router.patch("/me", response_model=UserOut)
+async def update_me(payload: UpdateProfileRequest, db: DbSession, user: CurrentUser) -> UserOut:
+    """Update the caller's own name, phone or avatar URL (only provided keys apply)."""
+    old_public_id = user.avatar_public_id
+    changes = payload.model_dump(exclude_unset=True)
+    await auth_service.update_profile(db, user, changes)
+    await db.commit()
+    if "avatar_url" in changes and old_public_id:
+        await media.destroy(old_public_id)  # best-effort; never blocks the write
+    return UserOut.model_validate(user)
+
+
+@router.post("/me/avatar", response_model=UserOut, dependencies=[_avatar_limit])
+async def upload_my_avatar(
+    db: DbSession, user: CurrentUser, file: Annotated[UploadFile, File()]
+) -> UserOut:
+    """Upload a profile photo (any signed-in user; JPG/PNG/WebP/GIF, <= 5 MB)."""
+    data = await file.read(media.AVATAR_MAX_BYTES + 1)
+    asset = await media.upload_avatar(data)
+    old_public_id = user.avatar_public_id
+    user.avatar_url = asset["url"]
+    user.avatar_public_id = asset["public_id"]
+    await db.commit()
+    if old_public_id:
+        await media.destroy(old_public_id)
+    return UserOut.model_validate(user)
+
+
+@router.delete("/me/avatar", response_model=UserOut)
+async def remove_my_avatar(db: DbSession, user: CurrentUser) -> UserOut:
+    old_public_id = user.avatar_public_id
+    user.avatar_url = None
+    user.avatar_public_id = None
+    await db.commit()
+    if old_public_id:
+        await media.destroy(old_public_id)
+    return UserOut.model_validate(user)
+
+
+@router.post(
+    "/change-password", response_model=MessageResponse, dependencies=[_password_change_limit]
+)
+async def change_password(
+    payload: ChangePasswordRequest, db: DbSession, user: CurrentUser
+) -> MessageResponse:
+    await auth_service.change_password(
+        db, user, current_password=payload.current_password, new_password=payload.new_password
+    )
+    await db.commit()
+    return MessageResponse(message="Password updated.")
 
 
 @router.post(

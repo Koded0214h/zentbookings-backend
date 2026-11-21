@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 
-from app.api.deps import DbSession
+from app.api.deps import CurrentUser, DbSession
 from app.core.config import settings
 from app.models.property import Property
+from app.schemas.booking import PaymentHistoryResponse
 from app.services import payment_service, wallet_service
 from app.services.email import EmailSender, get_email_sender
 from app.services.email import templates as tmpl
@@ -19,6 +20,17 @@ SenderDep = Annotated[EmailSender, Depends(get_email_sender)]
 @router.get("/config")
 async def payment_config() -> dict:
     return {"provider": settings.PAYMENT_PROVIDER, "currency": "NGN"}
+
+
+@router.get("/me", response_model=PaymentHistoryResponse)
+async def my_payments(
+    db: DbSession,
+    user: CurrentUser,
+    page: Annotated[int, Query(ge=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> PaymentHistoryResponse:
+    """The signed-in customer's own payment ledger (their bookings only)."""
+    return await payment_service.list_user_payments(db, user, page=page, limit=limit)
 
 
 async def _send(sender: EmailSender, to: str, rendered) -> None:

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.api.deps import AdminUser, DbSession, StaffUser, require_roles
 from app.core.config import settings
+from app.core.exceptions import AppError
 from app.core.ratelimit import rate_limit
 from app.schemas.booking import BlockedDatesResponse, BlockedRange
 from app.schemas.property import (
@@ -17,7 +18,7 @@ from app.schemas.property import (
     PropertyUpdate,
 )
 from app.schemas.tour import AvailabilityResponse, ScheduleOut, ScheduleUpdate, SlotOut
-from app.services import audit, booking_service, property_service, scheduling
+from app.services import audit, booking_service, property_service, scheduling, staff_service
 from app.services.property_service import PropertyFilters
 
 router = APIRouter(prefix="/properties", tags=["properties"])
@@ -69,6 +70,7 @@ async def list_properties(
         price_max=price_max,
         q=q,
         amenities=[a for a in (amenities or "").split(",") if a.strip()],
+        status="ACTIVE",  # paused listings are hidden from the public catalogue
     )
     rows, total, total_pages = await property_service.list_properties(
         db, filters=filters, page=page, limit=limit, sort=sort
@@ -164,12 +166,18 @@ async def update_schedule(property_id: int, payload: ScheduleUpdate, db: DbSessi
 @router.post("", response_model=PropertyOut, status_code=status.HTTP_201_CREATED)
 async def create_property(payload: PropertyCreate, db: DbSession, user: StaffUser) -> PropertyOut:
     row = await property_service.create_property(db, payload, actor_id=user.id)
+    if user.role == "agent":
+        # an agent's own listing must show up in their /agent/properties
+        await staff_service.assign_agent(db, property_id=row.id, agent_id=user.id, by=user.id)
     await db.commit()
     return PropertyOut.model_validate(row)
 
 
-@router.put("/{property_id}", response_model=PropertyOut, dependencies=_staff_only)
-async def update_property(property_id: int, payload: PropertyUpdate, db: DbSession) -> PropertyOut:
+@router.put("/{property_id}", response_model=PropertyOut)
+async def update_property(
+    property_id: int, payload: PropertyUpdate, db: DbSession, user: StaffUser
+) -> PropertyOut:
+    await property_service.ensure_can_manage(db, user, property_id)
     row = await property_service.update_property(db, property_id, payload)
     await db.commit()
     return PropertyOut.model_validate(row)
@@ -179,12 +187,15 @@ async def update_property(property_id: int, payload: PropertyUpdate, db: DbSessi
 async def delete_property(
     property_id: int,
     db: DbSession,
-    admin: AdminUser,
+    admin: StaffUser,
     request: Request,
     purge: Annotated[
         bool, Query(description="hard-delete + destroy media instead of soft")
     ] = False,
 ) -> None:
+    if purge and admin.role != "admin":
+        raise AppError(403, "forbidden", "Only admins can permanently delete a property.")
+    await property_service.ensure_can_manage(db, admin, property_id)
     await property_service.delete_property(db, property_id, purge=purge)
     await audit.record(
         db,

@@ -58,24 +58,28 @@ def _asset_from_result(res: dict) -> dict:
     }
 
 
-def _upload_sync(data: bytes, *, resource_type: str) -> dict:
+def _upload_sync(data: bytes, *, resource_type: str, folder: str | None = None) -> dict:
     return cloudinary.uploader.upload(
         data,
-        folder=settings.CLOUDINARY_UPLOAD_FOLDER,
+        folder=folder or settings.CLOUDINARY_UPLOAD_FOLDER,
         resource_type=resource_type,
         overwrite=False,
         unique_filename=True,
     )
 
 
-async def upload_bytes(data: bytes, *, resource_type: str = "image") -> dict:
+async def upload_bytes(
+    data: bytes, *, resource_type: str = "image", folder: str | None = None
+) -> dict:
     _ensure_configured()
     if resource_type not in ALLOWED_RESOURCE_TYPES:
         raise MediaError(f"resource_type must be one of {ALLOWED_RESOURCE_TYPES}")
     if len(data) > _MAX_BYTES:
         raise AppError(413, "file_too_large", "File exceeds the 25 MB limit.")
     try:
-        res = await asyncio.to_thread(_upload_sync, data, resource_type=resource_type)
+        res = await asyncio.to_thread(
+            _upload_sync, data, resource_type=resource_type, folder=folder
+        )
     except Exception as exc:  # cloudinary raises its own Error types
         raise MediaError(str(exc)) from exc
     return _asset_from_result(res)
@@ -155,3 +159,30 @@ def sign_upload(extra: dict | None = None) -> dict:
         "signature": signature,
         **params,
     }
+
+
+AVATAR_MAX_BYTES = 5 * 1024 * 1024
+_AVATAR_MAGIC = (
+    (b"\xff\xd8\xff", "jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "png"),
+    (b"GIF8", "gif"),
+)
+
+
+def _sniff_image(data: bytes) -> str | None:
+    for magic, fmt in _AVATAR_MAGIC:
+        if data.startswith(magic):
+            return fmt
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+async def upload_avatar(data: bytes) -> dict:
+    """Validate (real image bytes, <=5MB) and upload to the avatars folder."""
+    if len(data) > AVATAR_MAX_BYTES:
+        raise AppError(413, "file_too_large", "Profile photo must be 5 MB or smaller.")
+    if _sniff_image(data) is None:
+        raise AppError(422, "invalid_image", "Upload a JPG, PNG, WebP or GIF image.")
+    folder = f"{settings.CLOUDINARY_UPLOAD_FOLDER.rsplit('/', 1)[0]}/avatars"
+    return await upload_bytes(data, resource_type="image", folder=folder)

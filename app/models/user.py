@@ -38,6 +38,9 @@ class User(TimestampMixin, Base):
     first_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     last_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    # Cloudinary bookkeeping for user-uploaded avatars (not exposed in UserOut)
+    avatar_public_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # user | agent | admin  (kept as plain string for portability; enforced in app layer)
@@ -60,6 +63,10 @@ class User(TimestampMixin, Base):
     oauth_accounts: Mapped[list[OAuthAccount]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+    @property
+    def has_password(self) -> bool:
+        return bool(self.hashed_password)
 
     @property
     def full_name(self) -> str | None:

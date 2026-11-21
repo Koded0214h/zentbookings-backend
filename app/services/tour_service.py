@@ -12,7 +12,7 @@ from app.models.property import Property
 from app.models.tour import Tour
 from app.models.user import User
 from app.schemas.tour import TourCreate
-from app.services import scheduling
+from app.services import property_service, scheduling
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 
@@ -51,9 +51,7 @@ async def _unique_code(db: AsyncSession) -> str:
 async def create_tour(
     db: AsyncSession, data: TourCreate, *, user: User | None
 ) -> tuple[Tour, Property]:
-    prop = await db.get(Property, data.property_id)
-    if prop is None:
-        raise AppError(404, "property_not_found", "Property not found.")
+    prop = property_service.ensure_bookable(await db.get(Property, data.property_id))
 
     # Resolve visitor identity: explicit fields win, else fall back to the account.
     name = data.visitor_name or (user.full_name if user else None)

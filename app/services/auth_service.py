@@ -251,6 +251,41 @@ async def reset_password(db: AsyncSession, raw_token: str, new_password: str) ->
     return user
 
 
+# --- Self-service profile --------------------------------------------------
+class WrongPassword(AppError):
+    def __init__(self) -> None:
+        super().__init__(400, "wrong_password", "Current password is incorrect.")
+
+
+async def update_profile(db: AsyncSession, user: User, changes: dict) -> User:
+    """Apply a partial update of the caller's own profile. `changes` is the
+    exclude_unset dump of UpdateProfileRequest; names can't be cleared."""
+    for key in ("first_name", "last_name"):
+        if key in changes and changes[key] is None:
+            raise AppError(422, "validation_error", f"{key} cannot be empty.")
+    for key, value in changes.items():
+        setattr(user, key, value)
+    if "avatar_url" in changes:
+        # URL set/cleared directly: we no longer own a Cloudinary asset for it
+        user.avatar_public_id = None
+    await db.flush()
+    return user
+
+
+async def change_password(
+    db: AsyncSession, user: User, *, current_password: str | None, new_password: str
+) -> None:
+    if user.hashed_password:
+        if not current_password or not verify_password(current_password, user.hashed_password):
+            raise WrongPassword()
+        if verify_password(new_password, user.hashed_password):
+            raise AppError(
+                422, "validation_error", "New password must differ from the current one."
+            )
+    user.hashed_password = hash_password(new_password)
+    await db.flush()
+
+
 # --- JWT denylist (logout) -----------------------------------------------
 async def revoke_token(db: AsyncSession, jti: str, expires_at: datetime) -> None:
     if await db.get(TokenDenylist, jti) is None:

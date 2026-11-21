@@ -110,3 +110,37 @@ class WalletOut(CamelModel):
     balance: int
     currency: str
     transactions: list[WalletTransactionOut]
+
+
+class PaymentHistoryItem(CamelModel):
+    """One row of a customer's own payment ledger."""
+
+    id: str
+    reference: str
+    booking_id: str
+    confirmation_code: str
+    property_id: int
+    property_title: str
+    category: str
+    check_in: date
+    check_out: date
+    amount: int
+    currency: str
+    # SUCCESS | PENDING | FAILED | REFUNDED
+    status: Literal["SUCCESS", "PENDING", "FAILED", "REFUNDED"]
+    provider: str
+    created_at: datetime | None = None
+
+    @field_serializer("created_at", when_used="json")
+    def _ser_created(self, v: datetime | None) -> str | None:
+        return _iso_z(v)
+
+
+class PaymentHistoryResponse(CamelModel):
+    payments: list[PaymentHistoryItem]
+    total: int
+    page: int
+    limit: int
+    total_pages: int
+    # sum of SUCCESS payments (refunded ones excluded), in whole Naira
+    total_paid: int

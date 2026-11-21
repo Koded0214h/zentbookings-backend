@@ -14,6 +14,7 @@ from app.models.booking import ACTIVE_BOOKING_STATUSES, Booking
 from app.models.property import Property
 from app.models.user import User
 from app.schemas.booking import BookingCreate
+from app.services import property_service
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 
@@ -70,9 +71,7 @@ async def _has_overlap(
 async def create_booking(
     db: AsyncSession, data: BookingCreate, *, user: User | None
 ) -> tuple[Booking, Property]:
-    prop = await db.get(Property, data.property_id)
-    if prop is None or prop.deleted_at is not None:
-        raise AppError(404, "property_not_found", "Property not found.")
+    prop = property_service.ensure_bookable(await db.get(Property, data.property_id))
 
     name = data.guest_name or (user.full_name if user else None)
     email = data.guest_email or (user.email if user else None)

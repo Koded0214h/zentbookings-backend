@@ -67,6 +67,41 @@ class ResetPasswordRequest(CamelModel):
     _pw = field_validator("password")(validate_password_strength)
 
 
+class UpdateProfileRequest(CamelModel):
+    """Partial update of the caller's own profile; only provided keys are applied.
+    `avatarUrl: null` clears the photo (use POST /auth/me/avatar to upload one)."""
+
+    first_name: str | None = Field(default=None, min_length=1, max_length=100)
+    last_name: str | None = Field(default=None, min_length=1, max_length=100)
+    phone: str | None = Field(default=None, max_length=40)
+    avatar_url: str | None = Field(default=None, max_length=1024)
+
+    _names = field_validator("first_name", "last_name")(
+        lambda v: non_blank(v) if v is not None else v
+    )
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            return None  # blank clears it
+        digits = sum(c.isdigit() for c in v)
+        if digits < 7 or any(not (c.isdigit() or c in "+-() .") for c in v):
+            raise ValueError("Enter a valid phone number")
+        return v
+
+
+class ChangePasswordRequest(CamelModel):
+    # optional only for accounts that have no password yet (social sign-in)
+    current_password: str | None = Field(default=None, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    _pw = field_validator("new_password")(validate_password_strength)
+
+
 class VerifyOtpRequest(CamelModel):
     email: EmailStr
     code: str = Field(min_length=1, max_length=12)
@@ -84,6 +119,8 @@ class UserOut(CamelModel):
     last_name: str | None = None
     full_name: str | None = None
     avatar_url: str | None = None
+    phone: str | None = None
+    has_password: bool = False
     role: str = "user"
     is_verified: bool = False
     created_at: datetime | None = None

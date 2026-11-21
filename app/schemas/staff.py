@@ -377,3 +377,50 @@ class PlatformConfigOut(CamelModel):
     ninja_configured: bool
     smtp_configured: bool
     cloudinary_configured: bool
+
+
+# --- "Become an agent" applications ------------------------------------------
+class AgentApplicationCreate(CamelModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    email: EmailStr
+    phone: str = Field(min_length=7, max_length=40)
+    experience: str | None = Field(default=None, max_length=60)
+    primary_market: str | None = Field(default=None, max_length=120)
+    license_number: str | None = Field(default=None, max_length=80)
+    message: str | None = Field(default=None, max_length=4000)
+
+
+class AgentApplicationReceipt(CamelModel):
+    id: str
+    message: str
+
+
+class AgentApplicationOut(CamelModel):
+    id: str
+    full_name: str
+    email: EmailStr
+    phone: str
+    experience: str | None = None
+    primary_market: str | None = None
+    license_number: str | None = None
+    message: str | None = None
+    status: Literal["PENDING", "APPROVED", "REJECTED"]
+    reviewed_by: str | None = None
+    reviewed_at: datetime | None = None
+    created_at: datetime
+
+    @field_serializer("reviewed_at", "created_at", when_used="json")
+    def _ser_dt(self, v: datetime | None) -> str | None:
+        return _iso_z(v)
+
+
+class AgentApplicationListResponse(CamelModel):
+    applications: list[AgentApplicationOut]
+    total: int
+    page: int
+    limit: int
+    total_pages: int
+
+
+class AgentApplicationReview(CamelModel):
+    status: Literal["APPROVED", "REJECTED"]

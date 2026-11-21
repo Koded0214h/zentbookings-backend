@@ -12,6 +12,7 @@ from app.models.booking import (  # noqa: F401
 from app.models.messaging import Conversation, Message  # noqa: F401
 from app.models.property import Property  # noqa: F401
 from app.models.staff import (  # noqa: F401
+    AgentApplication,
     AgentProfile,
     AuditLog,
     PropertyAgent,

@@ -28,6 +28,44 @@ class PropertyNotFound(AppError):
         super().__init__(404, "property_not_found", "Property not found.")
 
 
+class PropertyUnavailable(AppError):
+    def __init__(self) -> None:
+        super().__init__(
+            409,
+            "property_unavailable",
+            "This property is not accepting new bookings or tours right now.",
+        )
+
+
+def ensure_bookable(prop: Property | None) -> Property:
+    """404 for missing/soft-deleted properties, 409 for paused ones."""
+    if prop is None or prop.deleted_at is not None:
+        raise PropertyNotFound()
+    if prop.status != "ACTIVE":
+        raise PropertyUnavailable()
+    return prop
+
+
+class PropertyForbidden(AppError):
+    def __init__(self) -> None:
+        super().__init__(403, "forbidden", "You are not assigned to this property.")
+
+
+async def ensure_can_manage(db: AsyncSession, user, property_id: int) -> None:
+    """Admins manage anything; agents only properties they created or are assigned to."""
+    if user.role == "admin":
+        return
+    from app.models.staff import PropertyAgent
+
+    row = await db.get(Property, property_id)
+    if row is None:
+        raise PropertyNotFound()
+    if row.created_by_id == user.id:
+        return
+    if await db.get(PropertyAgent, (property_id, user.id)) is None:
+        raise PropertyForbidden()
+
+
 def _like(term: str) -> str:
     """Escape LIKE wildcards so a search for '%' or '_' is literal."""
     escaped = term.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -44,11 +82,17 @@ class PropertyFilters:
     q: str | None = None
     amenities: list[str] = field(default_factory=list)
     include_deleted: bool = False
+    status: str | None = None  # None = every status (staff views); public passes "ACTIVE"
+    ids: list[int] | None = None  # restrict to these ids (agent's own listings)
 
 
 def _apply_filters(stmt, f: PropertyFilters):
     if not f.include_deleted:
         stmt = stmt.where(Property.deleted_at.is_(None))
+    if f.status:
+        stmt = stmt.where(Property.status == f.status)
+    if f.ids is not None:
+        stmt = stmt.where(Property.id.in_(f.ids))
     if f.category:
         stmt = stmt.where(func.lower(Property.category) == f.category.lower())
     if f.location:
@@ -139,6 +183,8 @@ async def update_property(
 ) -> Property:
     row = await get_property(db, property_id)
     changes = data.model_dump(exclude_unset=True)
+    if changes.get("status") is None:
+        changes.pop("status", None)  # status is NOT NULL; an explicit null means "leave it"
 
     old_image_pid = row.image_public_id
     old_gallery_pids = set(row.gallery_public_ids or [])

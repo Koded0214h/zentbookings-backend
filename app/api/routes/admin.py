@@ -13,7 +13,7 @@ from app.api.deps import AdminUser, DbSession
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.models.booking import Booking, EscrowAllocation, Payment, PayoutRequest, Wallet
-from app.models.staff import AuditLog
+from app.models.staff import AgentApplication, AuditLog
 from app.schemas.booking import BookingOut
 from app.schemas.staff import (
     AdminBookingUpdate,
@@ -27,6 +27,9 @@ from app.schemas.staff import (
     AdminUserOut,
     AdminWalletListResponse,
     AdminWalletOut,
+    AgentApplicationListResponse,
+    AgentApplicationOut,
+    AgentApplicationReview,
     AgentInvite,
     AgentProfileOut,
     AgentProfileUpdate,
@@ -773,6 +776,68 @@ async def edit_attendance(
 
 
 # ---------------- audit log ----------------
+@router.get("/agent-applications", response_model=AgentApplicationListResponse)
+async def list_agent_applications(
+    db: DbSession,
+    _admin: AdminUser,
+    page: Annotated[int, Query(ge=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    status_: Annotated[str | None, Query(alias="status")] = None,
+) -> AgentApplicationListResponse:
+    stmt = select(AgentApplication)
+    count_stmt = select(func.count()).select_from(AgentApplication)
+    if status_:
+        stmt = stmt.where(AgentApplication.status == status_.upper())
+        count_stmt = count_stmt.where(AgentApplication.status == status_.upper())
+    total = int(await db.scalar(count_stmt) or 0)
+    rows = (
+        (
+            await db.execute(
+                stmt.order_by(AgentApplication.created_at.desc())
+                .offset((page - 1) * limit)
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return AgentApplicationListResponse(
+        applications=[AgentApplicationOut.model_validate(r) for r in rows],
+        total=total,
+        page=page,
+        limit=limit,
+        total_pages=-(-total // limit) if limit else 0,
+    )
+
+
+@router.patch("/agent-applications/{application_id}", response_model=AgentApplicationOut)
+async def review_agent_application(
+    application_id: str,
+    payload: AgentApplicationReview,
+    db: DbSession,
+    admin: AdminUser,
+    request: Request,
+) -> AgentApplicationOut:
+    row = await db.get(AgentApplication, application_id)
+    if row is None:
+        raise AppError(404, "application_not_found", "Application not found.")
+    before = row.status
+    row.status = payload.status
+    row.reviewed_by = admin.id
+    row.reviewed_at = datetime.now(UTC)
+    await audit.record(
+        db,
+        actor_id=admin.id,
+        action="agent_application.review",
+        target_type="agent_application",
+        target_id=application_id,
+        metadata={"from": before, "to": payload.status},
+        ip=_ip(request),
+    )
+    await db.commit()
+    return AgentApplicationOut.model_validate(row)
+
+
 @router.get("/audit", response_model=AuditListResponse)
 async def list_audit(
     db: DbSession,

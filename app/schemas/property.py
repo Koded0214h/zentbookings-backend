@@ -10,6 +10,7 @@ from app.schemas.common import CamelModel
 Period = Literal["Per Month", "Per Night"]
 Category = Literal["Rent", "Shortlet"]
 CancellationPolicy = Literal["Flexible", "Moderate", "Strict"]
+PropertyStatus = Literal["ACTIVE", "PAUSED"]
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
@@ -52,6 +53,8 @@ class PropertyBase(CamelModel):
     check_out_time: str | None = Field(default=None, max_length=5)
     max_guests: int = Field(default=1, ge=1, le=100)
     pets_allowed: bool = False
+
+    status: PropertyStatus = "ACTIVE"
 
     _check_in = field_validator("check_in_time")(_valid_hhmm)
     _check_out = field_validator("check_out_time")(_valid_hhmm)
@@ -103,6 +106,7 @@ class PropertyUpdate(CamelModel):
     check_out_time: str | None = Field(default=None, max_length=5)
     max_guests: int | None = Field(default=None, ge=1, le=100)
     pets_allowed: bool | None = None
+    status: PropertyStatus | None = None
 
     _check_in = field_validator("check_in_time")(_valid_hhmm)
     _check_out = field_validator("check_out_time")(_valid_hhmm)

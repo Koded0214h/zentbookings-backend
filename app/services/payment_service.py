@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-from sqlalchemy import select
+from math import ceil
+
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.models.booking import Booking, EscrowAllocation, Payment
+from app.models.booking import Booking, EscrowAllocation, Payment, PaymentAdjustment
+from app.models.property import Property
 from app.models.staff import PropertyAgent
 from app.models.user import User
+from app.schemas.booking import PaymentHistoryItem, PaymentHistoryResponse
 from app.services import wallet_service
 from app.services.payment_providers import get_payment_provider
 
@@ -130,3 +134,74 @@ async def mark_failed(db: AsyncSession, payment: Payment, event_data: dict) -> N
     payment.status = "FAILED"
     payment.raw_payload = event_data
     await db.flush()
+
+
+async def list_user_payments(
+    db: AsyncSession, user: User, *, page: int, limit: int
+) -> PaymentHistoryResponse:
+    """A customer's own payment ledger: payments on bookings they made while signed in,
+    plus guest bookings made with their (OTP-verified) account email."""
+    mine = or_(Booking.user_id == user.id, func.lower(Booking.guest_email) == user.email.lower())
+    refunded = (
+        select(PaymentAdjustment.payment_id)
+        .where(PaymentAdjustment.type == "REFUND", PaymentAdjustment.status == "COMPLETED")
+        .scalar_subquery()
+    )
+    base = (
+        select(Payment, Booking, Property, Payment.id.in_(refunded).label("refunded"))
+        .join(Booking, Booking.id == Payment.booking_id)
+        .join(Property, Property.id == Booking.property_id)
+        .where(mine)
+    )
+    total = int(
+        await db.scalar(
+            select(func.count())
+            .select_from(Payment)
+            .join(Booking, Booking.id == Payment.booking_id)
+            .where(mine)
+        )
+        or 0
+    )
+    total_paid = int(
+        await db.scalar(
+            select(func.coalesce(func.sum(Payment.amount), 0))
+            .select_from(Payment)
+            .join(Booking, Booking.id == Payment.booking_id)
+            .where(mine, Payment.status == "SUCCESS", Payment.id.not_in(refunded))
+        )
+        or 0
+    )
+    rows = (
+        await db.execute(
+            base.order_by(Payment.created_at.desc(), Payment.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
+    ).all()
+    items = [
+        PaymentHistoryItem(
+            id=pay.id,
+            reference=pay.reference,
+            booking_id=bk.id,
+            confirmation_code=bk.confirmation_code,
+            property_id=prop.id,
+            property_title=prop.title,
+            category=prop.category,
+            check_in=bk.check_in,
+            check_out=bk.check_out,
+            amount=pay.amount,
+            currency=pay.currency,
+            status="REFUNDED" if is_refunded else pay.status,
+            provider=pay.provider,
+            created_at=pay.created_at,
+        )
+        for pay, bk, prop, is_refunded in rows
+    ]
+    return PaymentHistoryResponse(
+        payments=items,
+        total=total,
+        page=page,
+        limit=limit,
+        total_pages=ceil(total / limit) if limit else 0,
+        total_paid=total_paid,
+    )
