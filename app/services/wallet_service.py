@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from math import ceil
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
-from app.models.booking import PayoutRequest, Wallet, WalletTransaction
+from app.models.booking import (
+    Booking,
+    EscrowAllocation,
+    PaymentAdjustment,
+    PayoutRequest,
+    Wallet,
+    WalletTransaction,
+)
+from app.models.property import Property
 from app.models.staff import StaffSettings
+from app.schemas.staff import AgentEscrowItem, AgentEscrowListResponse
 from app.services.payment_providers import get_payment_provider
 
 
@@ -125,6 +135,16 @@ async def review_payout(
     row = await get_payout(db, payout_id, for_update=True)
     if row.status != "PENDING":
         raise AppError(409, "payout_already_reviewed", "Payout request was already reviewed.")
+    if approve:
+        wallet = await db.scalar(
+            select(Wallet).where(Wallet.user_id == row.agent_id).with_for_update()
+        )
+        if wallet is not None and wallet.balance < 0:
+            raise AppError(
+                409,
+                "wallet_in_deficit",
+                "The agent owes money after a refund or chargeback. Reject this payout.",
+            )
     if approve and not transfer_reference:
         transfer = await get_payment_provider().disburse_to_bank(
             amount_naira=row.amount,
@@ -191,6 +211,113 @@ async def process_transfer_event(
         )
     await db.flush()
     return row
+
+
+def _agent_share_of(allocation: EscrowAllocation, reversed_amount: int) -> int:
+    """The part of the agent share that corresponds to `reversed_amount` of the charge."""
+    gross = allocation.gross_amount
+    return (allocation.agent_amount * min(reversed_amount, gross) + gross // 2) // gross
+
+
+async def claw_back_agent_share(db: AsyncSession, adjustment: PaymentAdjustment) -> None:
+    """Take back the agent's share of a refund/chargeback that has just completed.
+
+    Call exactly once, when the adjustment first becomes COMPLETED. Shares are worked
+    out on the running total so partial refunds never drift by rounding. The balance
+    may go negative if the money was already withdrawn.
+    """
+    allocation = await db.scalar(
+        select(EscrowAllocation)
+        .where(EscrowAllocation.payment_id == adjustment.payment_id)
+        .with_for_update()
+    )
+    if allocation is None:  # nobody was credited for this payment
+        return
+    total = int(
+        await db.scalar(
+            select(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).where(
+                PaymentAdjustment.payment_id == adjustment.payment_id,
+                PaymentAdjustment.status == "COMPLETED",
+            )
+        )
+    )
+    amount = _agent_share_of(allocation, total) - _agent_share_of(
+        allocation, total - adjustment.amount
+    )
+    if amount <= 0:
+        return
+    await db.scalar(
+        select(Wallet).where(Wallet.user_id == allocation.agent_id).with_for_update()
+    )
+    await debit(
+        db,
+        allocation.agent_id,
+        amount,
+        booking_id=allocation.booking_id,
+        note=f"Agent share taken back: {adjustment.type.lower()} {adjustment.id}",
+    )
+
+
+async def list_agent_escrow(
+    db: AsyncSession, agent_id: str, *, page: int, limit: int
+) -> AgentEscrowListResponse:
+    mine = EscrowAllocation.agent_id == agent_id
+    total = int(
+        await db.scalar(select(func.count()).select_from(EscrowAllocation).where(mine)) or 0
+    )
+    reversed_total = (
+        select(func.coalesce(func.sum(PaymentAdjustment.amount), 0))
+        .where(
+            PaymentAdjustment.payment_id == EscrowAllocation.payment_id,
+            PaymentAdjustment.status == "COMPLETED",
+        )
+        .correlate(EscrowAllocation)
+        .scalar_subquery()
+    )
+    rows = (
+        await db.execute(
+            select(EscrowAllocation, Booking, Property.title, reversed_total)
+            .join(Booking, Booking.id == EscrowAllocation.booking_id)
+            .join(Property, Property.id == Booking.property_id)
+            .where(mine)
+            .order_by(EscrowAllocation.created_at.desc(), EscrowAllocation.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit)
+        )
+    ).all()
+    return AgentEscrowListResponse(
+        allocations=[
+            AgentEscrowItem(
+                id=alloc.id,
+                booking_id=booking.id,
+                confirmation_code=booking.confirmation_code,
+                property_id=booking.property_id,
+                property_title=title,
+                guest_name=booking.guest_name,
+                check_in=booking.check_in,
+                check_out=booking.check_out,
+                gross_amount=alloc.gross_amount,
+                processing_fee=alloc.processing_fee,
+                agent_amount=alloc.agent_amount,
+                agent_percent=alloc.agent_percent,
+                currency=alloc.currency,
+                reversed_amount=_agent_share_of(alloc, int(reversed_by)),
+                status=(
+                    "SETTLED"
+                    if not reversed_by
+                    else "REVERSED"
+                    if reversed_by >= alloc.gross_amount
+                    else "PARTIALLY_REVERSED"
+                ),
+                created_at=alloc.created_at,
+            )
+            for alloc, booking, title, reversed_by in rows
+        ],
+        total=total,
+        page=page,
+        limit=limit,
+        total_pages=ceil(total / limit),
+    )
 
 
 async def recent_transactions(

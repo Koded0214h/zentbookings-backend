@@ -26,10 +26,17 @@ class TourCreate(CamelModel):
     property_id: int
     visitor_name: str | None = Field(default=None, max_length=200)
     visitor_email: EmailStr | None = None
-    visitor_phone: str | None = Field(default=None, max_length=40)
+    visitor_phone: str = Field(min_length=1, max_length=40)
     scheduled_date: date
     scheduled_time: str
     notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("visitor_phone")
+    @classmethod
+    def _phone_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("visitorPhone must not be blank")
+        return v.strip()
 
     @field_validator("scheduled_time")
     @classmethod

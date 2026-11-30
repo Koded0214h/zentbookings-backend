@@ -41,6 +41,9 @@ class User(TimestampMixin, Base):
     # Cloudinary bookkeeping for user-uploaded avatars (not exposed in UserOut)
     avatar_public_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # customer preferences; stored for the client, no sender reads them yet
+    email_notifications: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    sms_notifications: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # user | agent | admin  (kept as plain string for portability; enforced in app layer)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from pydantic import EmailStr, Field, field_serializer
@@ -254,6 +254,41 @@ class EscrowAllocationOut(CamelModel):
     agent_percent: int
     currency: str
     created_at: datetime
+
+
+class AgentEscrowItem(CamelModel):
+    """One of the caller's revenue splits. The agent share is credited to the wallet
+    when the charge settles, so there is no held state. Completed refunds and
+    chargebacks take it back: `reversed_amount` is how much of `agent_amount` has gone."""
+
+    id: str
+    booking_id: str
+    confirmation_code: str
+    property_id: int
+    property_title: str
+    guest_name: str
+    check_in: date
+    check_out: date
+    gross_amount: int
+    processing_fee: int
+    agent_amount: int
+    agent_percent: int
+    currency: str
+    reversed_amount: int
+    status: Literal["SETTLED", "PARTIALLY_REVERSED", "REVERSED"]
+    created_at: datetime
+
+    @field_serializer("created_at", when_used="json")
+    def _ser_escrow_dt(self, v: datetime) -> str | None:
+        return _iso_z(v)
+
+
+class AgentEscrowListResponse(CamelModel):
+    allocations: list[AgentEscrowItem]
+    total: int
+    page: int
+    limit: int
+    total_pages: int
 
 
 class AdminWalletOut(CamelModel):

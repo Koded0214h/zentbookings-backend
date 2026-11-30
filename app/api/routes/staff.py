@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Request, status
 from app.api.deps import DbSession, StaffUser
 from app.schemas.booking import WalletOut, WalletTransactionOut
 from app.schemas.staff import (
+    AgentEscrowListResponse,
     AgentProfileOut,
     AgentProfileUpdate,
     AttendanceListResponse,
@@ -98,6 +99,16 @@ async def get_my_wallet(db: DbSession, user: StaffUser) -> WalletOut:
         currency=wallet.currency,
         transactions=[WalletTransactionOut.model_validate(t) for t in transactions],
     )
+
+
+@router.get("/wallet/escrow", response_model=AgentEscrowListResponse)
+async def get_my_escrow(
+    db: DbSession,
+    user: StaffUser,
+    page: Annotated[int, Query(ge=1)] = 1,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> AgentEscrowListResponse:
+    return await wallet_service.list_agent_escrow(db, user.id, page=page, limit=limit)
 
 
 @router.get("/wallet/payouts", response_model=list[PayoutOut])

@@ -260,7 +260,7 @@ class WrongPassword(AppError):
 async def update_profile(db: AsyncSession, user: User, changes: dict) -> User:
     """Apply a partial update of the caller's own profile. `changes` is the
     exclude_unset dump of UpdateProfileRequest; names can't be cleared."""
-    for key in ("first_name", "last_name"):
+    for key in ("first_name", "last_name", "email_notifications", "sms_notifications"):
         if key in changes and changes[key] is None:
             raise AppError(422, "validation_error", f"{key} cannot be empty.")
     for key, value in changes.items():

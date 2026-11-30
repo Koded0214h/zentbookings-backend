@@ -57,11 +57,7 @@ async def create_tour(
     name = data.visitor_name or (user.full_name if user else None)
     email = data.visitor_email or (user.email if user else None)
     phone = data.visitor_phone
-    missing = [
-        f
-        for f, v in (("visitorName", name), ("visitorEmail", email), ("visitorPhone", phone))
-        if not v
-    ]
+    missing = [f for f, v in (("visitorName", name), ("visitorEmail", email)) if not v]
     if missing:
         raise AppError(
             422, "validation_error", f"Missing required visitor fields: {', '.join(missing)}"

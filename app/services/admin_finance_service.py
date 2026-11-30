@@ -18,6 +18,7 @@ from app.models.booking import (
 )
 from app.models.property import Property
 from app.models.user import User
+from app.services import wallet_service
 
 
 @dataclass(slots=True)
@@ -193,6 +194,8 @@ async def create_adjustment(
     provider_reference: str | None,
     admin_id: str,
 ) -> PaymentAdjustment:
+    # serialise adjustments on one payment so the cap below can't be raced past
+    await db.execute(select(Payment.id).where(Payment.id == payment.id).with_for_update())
     if payment.status != "SUCCESS":
         raise AppError(409, "payment_state", "Only successful payments can be adjusted.")
     existing = int(
@@ -222,20 +225,25 @@ async def create_adjustment(
     )
     db.add(row)
     await db.flush()
+    if status == "COMPLETED":
+        await wallet_service.claw_back_agent_share(db, row)
     return row
 
 
 async def update_adjustment(
     db: AsyncSession, adjustment_id: str, *, status: str, provider_reference: str | None
 ) -> PaymentAdjustment:
-    row = await db.get(PaymentAdjustment, adjustment_id)
+    row = await db.get(PaymentAdjustment, adjustment_id, with_for_update=True)
     if row is None:
         raise AppError(404, "adjustment_not_found", "Payment adjustment not found.")
     if row.status in ("COMPLETED", "CANCELLED") and row.status != status:
         raise AppError(409, "adjustment_state", "A completed or cancelled adjustment is final.")
+    newly_completed = status == "COMPLETED" and row.status != "COMPLETED"
     row.status = status
     if provider_reference is not None:
         row.provider_reference = provider_reference
     row.completed_at = datetime.now(UTC) if status == "COMPLETED" else None
     await db.flush()
+    if newly_completed:
+        await wallet_service.claw_back_agent_share(db, row)
     return row

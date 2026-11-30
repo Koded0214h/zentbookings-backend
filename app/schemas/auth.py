@@ -75,6 +75,8 @@ class UpdateProfileRequest(CamelModel):
     last_name: str | None = Field(default=None, min_length=1, max_length=100)
     phone: str | None = Field(default=None, max_length=40)
     avatar_url: str | None = Field(default=None, max_length=1024)
+    email_notifications: bool | None = None
+    sms_notifications: bool | None = None
 
     _names = field_validator("first_name", "last_name")(
         lambda v: non_blank(v) if v is not None else v
@@ -121,6 +123,8 @@ class UserOut(CamelModel):
     avatar_url: str | None = None
     phone: str | None = None
     has_password: bool = False
+    email_notifications: bool = True
+    sms_notifications: bool = False
     role: str = "user"
     is_verified: bool = False
     created_at: datetime | None = None
