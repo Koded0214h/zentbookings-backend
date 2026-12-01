@@ -71,6 +71,7 @@ async def list_properties(
         q=q,
         amenities=[a for a in (amenities or "").split(",") if a.strip()],
         status="ACTIVE",  # paused listings are hidden from the public catalogue
+        public=True,
     )
     rows, total, total_pages = await property_service.list_properties(
         db, filters=filters, page=page, limit=limit, sort=sort
@@ -88,6 +89,8 @@ async def list_properties(
 @router.get("/{property_id}", response_model=PropertyOut, dependencies=_read_limit)
 async def get_property(request: Request, db: DbSession, property_id: int) -> Response:
     row = await property_service.get_property(db, property_id)
+    if await property_service.is_suspended(db, property_id):
+        raise property_service.PropertyNotFound()
     body = PropertyOut.model_validate(row).model_dump_json(by_alias=True)
     return _conditional(request, body)
 

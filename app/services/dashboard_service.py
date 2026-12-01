@@ -1,9 +1,14 @@
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.booking import ACTIVE_BOOKING_STATUSES, Booking, Wallet, WalletTransaction
+from app.models.booking import (
+    ACTIVE_BOOKING_STATUSES,
+    Booking,
+    PayoutRequest,
+    WalletTransaction,
+)
 from app.models.property import Property
 
 
@@ -25,17 +30,29 @@ async def agent_dashboard(
     total_listings = int(await db.scalar(listings_stmt) or 0)
     active_bookings = int(await db.scalar(bookings_stmt) or 0)
 
-    credit_stmt = select(WalletTransaction.created_at, WalletTransaction.amount).where(
-        WalletTransaction.type == "CREDIT"
+    # earnings are booking credits less what refunds took back; payout debits and
+    # returned payouts carry no booking_id or aren't CREDIT/booking DEBIT rows
+    earning_stmt = select(
+        WalletTransaction.created_at, WalletTransaction.amount, WalletTransaction.type
+    ).where(
+        or_(
+            WalletTransaction.type == "CREDIT",
+            and_(WalletTransaction.type == "DEBIT", WalletTransaction.booking_id.is_not(None)),
+        )
     )
-    balance_stmt = select(func.coalesce(func.sum(Wallet.balance), 0))
+    payout_stmt = select(func.coalesce(func.sum(PayoutRequest.amount), 0)).where(
+        PayoutRequest.status.in_(("PENDING", "APPROVED"))
+    )
     if not admin_wide:
-        credit_stmt = credit_stmt.where(WalletTransaction.user_id == user_id)
-        balance_stmt = balance_stmt.where(Wallet.user_id == user_id)
+        earning_stmt = earning_stmt.where(WalletTransaction.user_id == user_id)
+        payout_stmt = payout_stmt.where(PayoutRequest.agent_id == user_id)
 
-    rows = (await db.execute(credit_stmt)).all()
+    rows = [
+        (created_at, amount if kind == "CREDIT" else -amount)
+        for created_at, amount, kind in (await db.execute(earning_stmt)).all()
+    ]
     total_earnings = sum(amount for _created_at, amount in rows)
-    pending_payouts = int(await db.scalar(balance_stmt) or 0)
+    pending_payouts = int(await db.scalar(payout_stmt) or 0)
 
     buckets: dict[str, int] = {}
     for created_at, amount in rows:

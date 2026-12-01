@@ -213,10 +213,16 @@ async def process_transfer_event(
     return row
 
 
+REVERSAL_TYPES = ("REFUND", "CHARGEBACK")
+
+
 def _agent_share_of(allocation: EscrowAllocation, reversed_amount: int) -> int:
-    """The part of the agent share that corresponds to `reversed_amount` of the charge."""
-    gross = allocation.gross_amount
-    return (allocation.agent_amount * min(reversed_amount, gross) + gross // 2) // gross
+    """The part of the agent share that corresponds to `reversed_amount` of the charge
+    (deposit returns excluded: the agent never had a share of the deposit)."""
+    base = allocation.gross_amount - allocation.security_deposit
+    if base <= 0:
+        return 0
+    return (allocation.agent_amount * min(reversed_amount, base) + base // 2) // base
 
 
 async def claw_back_agent_share(db: AsyncSession, adjustment: PaymentAdjustment) -> None:
@@ -226,6 +232,8 @@ async def claw_back_agent_share(db: AsyncSession, adjustment: PaymentAdjustment)
     out on the running total so partial refunds never drift by rounding. The balance
     may go negative if the money was already withdrawn.
     """
+    if adjustment.type not in REVERSAL_TYPES:
+        return
     allocation = await db.scalar(
         select(EscrowAllocation)
         .where(EscrowAllocation.payment_id == adjustment.payment_id)
@@ -238,6 +246,7 @@ async def claw_back_agent_share(db: AsyncSession, adjustment: PaymentAdjustment)
             select(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).where(
                 PaymentAdjustment.payment_id == adjustment.payment_id,
                 PaymentAdjustment.status == "COMPLETED",
+                PaymentAdjustment.type.in_(REVERSAL_TYPES),
             )
         )
     )
@@ -270,6 +279,7 @@ async def list_agent_escrow(
         .where(
             PaymentAdjustment.payment_id == EscrowAllocation.payment_id,
             PaymentAdjustment.status == "COMPLETED",
+            PaymentAdjustment.type.in_(REVERSAL_TYPES),
         )
         .correlate(EscrowAllocation)
         .scalar_subquery()
@@ -298,6 +308,7 @@ async def list_agent_escrow(
                 check_out=booking.check_out,
                 gross_amount=alloc.gross_amount,
                 processing_fee=alloc.processing_fee,
+                security_deposit=alloc.security_deposit,
                 agent_amount=alloc.agent_amount,
                 agent_percent=alloc.agent_percent,
                 currency=alloc.currency,
@@ -306,7 +317,7 @@ async def list_agent_escrow(
                     "SETTLED"
                     if not reversed_by
                     else "REVERSED"
-                    if reversed_by >= alloc.gross_amount
+                    if reversed_by >= alloc.gross_amount - alloc.security_deposit
                     else "PARTIALLY_REVERSED"
                 ),
                 created_at=alloc.created_at,

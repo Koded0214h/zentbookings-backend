@@ -101,6 +101,7 @@ async def register_agent_user(
         last_name=data.last_name.strip(),
         role="agent",
         is_verified=False,  # still gated by the same OTP flow as everyone else
+        phone=data.phone,
         nin=data.nin,
         nin_verified=True,
         nin_verified_name=nin_verified_name,

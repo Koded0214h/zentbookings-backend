@@ -249,6 +249,7 @@ class EscrowAllocationOut(CamelModel):
     agent_id: str
     gross_amount: int
     processing_fee: int
+    security_deposit: int
     agent_amount: int
     platform_amount: int
     agent_percent: int
@@ -271,6 +272,7 @@ class AgentEscrowItem(CamelModel):
     check_out: date
     gross_amount: int
     processing_fee: int
+    security_deposit: int
     agent_amount: int
     agent_percent: int
     currency: str
@@ -289,6 +291,12 @@ class AgentEscrowListResponse(CamelModel):
     page: int
     limit: int
     total_pages: int
+
+
+class WalletCreditRequest(CamelModel):
+    # whole naira; larger grants are refused rather than needing a second approver
+    amount: int = Field(gt=0, le=10_000_000)
+    note: str = Field(min_length=2, max_length=200)
 
 
 class AdminWalletOut(CamelModel):
@@ -336,6 +344,7 @@ class AdminDashboardOut(CamelModel):
     platform_revenue: int
     refunded_amount: int
     chargeback_amount: int
+    deposits_held: int
     wallet_liability: int
     pending_payout_amount: int
     pending_payout_count: int
@@ -366,7 +375,7 @@ class AdminPaymentListResponse(PageMeta):
 
 
 class PaymentAdjustmentCreate(CamelModel):
-    type: Literal["REFUND", "CHARGEBACK"]
+    type: Literal["REFUND", "CHARGEBACK", "DEPOSIT_REFUND"]
     amount: int = Field(gt=0)
     reason: str = Field(min_length=2, max_length=500)
     status: Literal["PENDING", "COMPLETED"] = "PENDING"
@@ -381,7 +390,7 @@ class PaymentAdjustmentUpdate(CamelModel):
 class PaymentAdjustmentOut(CamelModel):
     id: str
     payment_id: str
-    type: Literal["REFUND", "CHARGEBACK"]
+    type: Literal["REFUND", "CHARGEBACK", "DEPOSIT_REFUND"]
     amount: int
     currency: str
     status: Literal["PENDING", "COMPLETED", "FAILED", "CANCELLED"]

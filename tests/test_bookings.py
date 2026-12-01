@@ -60,9 +60,7 @@ async def test_create_booking_success(client, booking_property, fake_bachs):
     assert fake_bachs["init"][0]["amount"] == 1_734_000
 
 
-async def test_create_booking_checkout_before_checkin_is_422(
-    client, booking_property, fake_bachs
-):
+async def test_create_booking_checkout_before_checkin_is_422(client, booking_property, fake_bachs):
     check_in, _ = _dates()
     res = await client.post(
         "/api/bookings", json=_body(booking_property, checkIn=check_in, checkOut=check_in)
@@ -82,7 +80,7 @@ async def test_minimum_stay_enforced(client, admin_auth, fake_bachs):
     pid = (
         await client.post(
             "/api/properties",
-            json=sample_property(minimumStayNights=5),
+            json=sample_property(period="Per Night", minimumStayNights=5),
             headers=admin_auth,
         )
     ).json()["id"]
@@ -92,7 +90,11 @@ async def test_minimum_stay_enforced(client, admin_auth, fake_bachs):
 
 async def test_max_guests_enforced(client, admin_auth, fake_bachs):
     pid = (
-        await client.post("/api/properties", json=sample_property(maxGuests=2), headers=admin_auth)
+        await client.post(
+            "/api/properties",
+            json=sample_property(period="Per Night", maxGuests=2),
+            headers=admin_auth,
+        )
     ).json()["id"]
     res = await client.post("/api/bookings", json=_body(pid, guests=3))
     assert res.status_code == 422

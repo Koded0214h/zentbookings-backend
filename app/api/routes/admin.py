@@ -51,6 +51,7 @@ from app.schemas.staff import (
     PropertyAgentsOut,
     RoleUpdate,
     StatusUpdate,
+    WalletCreditRequest,
 )
 from app.services import (
     admin_finance_service,
@@ -211,6 +212,30 @@ async def update_payment_adjustment(
 async def list_wallets(db: DbSession, _admin: AdminUser) -> list[AdminWalletOut]:
     rows = await db.scalars(select(Wallet).order_by(Wallet.updated_at.desc()))
     return [AdminWalletOut.model_validate(row) for row in rows.all()]
+
+
+@router.post("/wallets/{user_id}/credit", response_model=AdminWalletOut)
+async def credit_agent_wallet(
+    user_id: str, payload: WalletCreditRequest, db: DbSession, admin: AdminUser, request: Request
+) -> AdminWalletOut:
+    """Manual allocation to an agent. The money becomes withdrawable, so it is audited."""
+    user = await staff_service.get_user(db, user_id)
+    if user.role != "agent" or not user.is_active:
+        raise AppError(409, "not_an_active_agent", "Funds can only go to an active agent.")
+    wallet = await wallet_service.credit(
+        db, user.id, payload.amount, note=f"Admin allocation: {payload.note.strip()}"
+    )
+    await audit.record(
+        db,
+        actor_id=admin.id,
+        action="wallet.credit",
+        target_type="user",
+        target_id=user.id,
+        metadata={"amount": payload.amount, "note": payload.note.strip()},
+        ip=_ip(request),
+    )
+    await db.commit()
+    return AdminWalletOut.model_validate(wallet)
 
 
 @router.get("/escrow", response_model=list[EscrowAllocationOut])

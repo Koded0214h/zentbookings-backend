@@ -58,9 +58,7 @@ async def test_webhook_rejects_bad_signature(client):
 
 
 async def test_webhook_unknown_reference_is_noop(client):
-    raw, sig = _sign(
-        {"type": "collection.succeeded", "data": {"reference": "not-a-real-one"}}
-    )
+    raw, sig = _sign({"type": "collection.succeeded", "data": {"reference": "not-a-real-one"}})
     res = await client.post(
         "/api/payments/webhook/bachs",
         content=raw,
@@ -73,9 +71,11 @@ async def test_webhook_unknown_reference_is_noop(client):
 async def test_webhook_charge_success_confirms_booking_and_credits_wallet(
     client, admin_auth, fake_bachs, session_factory
 ):
-    pid = (await client.post("/api/properties", json=sample_property(), headers=admin_auth)).json()[
-        "id"
-    ]
+    pid = (
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+        )
+    ).json()["id"]
     check_in, check_out = _dates()
     created = await client.post(
         "/api/bookings",
@@ -123,9 +123,11 @@ async def test_webhook_charge_success_confirms_booking_and_credits_wallet(
 
 
 async def test_webhook_is_idempotent(client, admin_auth, fake_bachs):
-    pid = (await client.post("/api/properties", json=sample_property(), headers=admin_auth)).json()[
-        "id"
-    ]
+    pid = (
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+        )
+    ).json()["id"]
     check_in, check_out = _dates(days_ahead=6)
     created = await client.post(
         "/api/bookings",
@@ -159,9 +161,11 @@ async def test_webhook_is_idempotent(client, admin_auth, fake_bachs):
 
 
 async def test_webhook_charge_failed_marks_payment_failed(client, admin_auth, fake_bachs):
-    pid = (await client.post("/api/properties", json=sample_property(), headers=admin_auth)).json()[
-        "id"
-    ]
+    pid = (
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+        )
+    ).json()["id"]
     check_in, check_out = _dates(days_ahead=9)
     created = await client.post(
         "/api/bookings",

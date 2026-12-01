@@ -83,9 +83,10 @@ async def mark_paid_and_settle(db: AsyncSession, payment: Payment, event_data: d
 
         if agent_id is not None:
             percent = settings.AGENT_REVENUE_PERCENT
-            revenue_base = booking.total_amount - booking.processing_fee
+            deposit = booking.security_deposit
+            revenue_base = booking.total_amount - booking.processing_fee - deposit
             agent_amount = round(revenue_base * percent / 100)
-            platform_amount = booking.total_amount - agent_amount
+            platform_amount = booking.total_amount - deposit - agent_amount
             db.add(
                 EscrowAllocation(
                     payment_id=payment.id,
@@ -93,6 +94,7 @@ async def mark_paid_and_settle(db: AsyncSession, payment: Payment, event_data: d
                     agent_id=agent_id,
                     gross_amount=booking.total_amount,
                     processing_fee=booking.processing_fee,
+                    security_deposit=deposit,
                     agent_amount=agent_amount,
                     platform_amount=platform_amount,
                     agent_percent=percent,
@@ -106,7 +108,7 @@ async def mark_paid_and_settle(db: AsyncSession, payment: Payment, event_data: d
                 booking_id=booking.id,
                 note=(
                     f"Booking {booking.confirmation_code}: {percent}% agent share "
-                    f"of {revenue_base}; processing fee excluded"
+                    f"of {revenue_base}; processing fee and deposit excluded"
                 ),
             )
 

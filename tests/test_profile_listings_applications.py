@@ -475,11 +475,15 @@ async def test_agent_booking_list_scoped_to_assigned_properties(
 ):
     agent = await _register(client, email_sender, "scoped@example.com")
     await _set_role(session_factory, "scoped@example.com", "agent")
-    mine = (await client.post("/api/properties", json=sample_property(), headers=_h(agent))).json()[
-        "id"
-    ]
+    mine = (
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=_h(agent)
+        )
+    ).json()["id"]
     theirs = (
-        await client.post("/api/properties", json=sample_property(), headers=admin_auth)
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+        )
     ).json()["id"]
 
     await _book(client, mine)

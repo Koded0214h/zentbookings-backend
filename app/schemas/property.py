@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import BeforeValidator, Field, field_validator
 
 from app.schemas.common import CamelModel
 
-Period = Literal["Per Month", "Per Night"]
+Period = Annotated[
+    Literal["Per Month", "Per Night", "Per Year"],
+    # the listing form says "Per Day" for nightly rates
+    BeforeValidator(lambda v: "Per Night" if v == "Per Day" else v),
+]
 Category = Literal["Rent", "Shortlet"]
 CancellationPolicy = Literal["Flexible", "Moderate", "Strict"]
 PropertyStatus = Literal["ACTIVE", "PAUSED"]

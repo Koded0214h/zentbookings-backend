@@ -24,7 +24,9 @@ def fake_bachs(monkeypatch):
 
 
 async def _pending_booking(client, admin_auth, fake_bachs) -> dict:
-    prop = await client.post("/api/properties", json=sample_property(), headers=admin_auth)
+    prop = await client.post(
+        "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+    )
     check_in = date.today() + timedelta(days=20)
     response = await client.post(
         "/api/bookings",

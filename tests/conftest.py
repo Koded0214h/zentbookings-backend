@@ -205,7 +205,8 @@ def next_open_slot(days_ahead: int = 3, hhmm: str = "10:00") -> tuple[str, str]:
 
 @pytest_asyncio.fixture
 async def booking_property(client, admin_auth):
-    res = await client.post("/api/properties", json=sample_property(), headers=admin_auth)
+    body = sample_property(period="Per Night")
+    res = await client.post("/api/properties", json=body, headers=admin_auth)
     assert res.status_code == 201, res.text
     return res.json()["id"]
 

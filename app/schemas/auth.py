@@ -18,6 +18,18 @@ def non_blank(v: str) -> str:
     return v.strip()
 
 
+def validate_phone(v: str | None) -> str | None:
+    if v is None:
+        return v
+    v = v.strip()
+    if not v:
+        return None  # blank clears it
+    digits = sum(c.isdigit() for c in v)
+    if digits < 7 or any(not (c.isdigit() or c in "+-() .") for c in v):
+        raise ValueError("Enter a valid phone number")
+    return v
+
+
 def validate_nin_format(v: str) -> str:
     if not v.isdigit():
         raise ValueError("NIN must be exactly 11 digits")
@@ -47,7 +59,9 @@ class RegisterAgentRequest(RegisterRequest):
     """Same as RegisterRequest, plus the NIN we verify before the account exists."""
 
     nin: str = Field(min_length=11, max_length=11)
+    phone: str | None = Field(default=None, max_length=40)
 
+    _phone = field_validator("phone")(validate_phone)
     _nin = field_validator("nin")(validate_nin_format)
 
 
@@ -82,18 +96,7 @@ class UpdateProfileRequest(CamelModel):
         lambda v: non_blank(v) if v is not None else v
     )
 
-    @field_validator("phone")
-    @classmethod
-    def _phone(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        v = v.strip()
-        if not v:
-            return None  # blank clears it
-        digits = sum(c.isdigit() for c in v)
-        if digits < 7 or any(not (c.isdigit() or c in "+-() .") for c in v):
-            raise ValueError("Enter a valid phone number")
-        return v
+    _phone = field_validator("phone")(validate_phone)
 
 
 class ChangePasswordRequest(CamelModel):

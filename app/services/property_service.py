@@ -4,12 +4,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from math import ceil
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.models.property import Property, derive_type
+from app.models.property import TYPE_TO_PERIOD, Property, derive_type
+from app.models.staff import PropertyAgent
+from app.models.user import User
 from app.schemas.property import PropertyCreate, PropertyUpdate
 
 _SORTS = {
@@ -44,6 +46,37 @@ def ensure_bookable(prop: Property | None) -> Property:
     if prop.status != "ACTIVE":
         raise PropertyUnavailable()
     return prop
+
+
+def _suspended():
+    """SQL condition: the listing has agents behind it and every one is deactivated.
+    Listings with no agent (admin-managed) are never affected."""
+
+    def managed(*extra):
+        assigned = (
+            select(PropertyAgent.property_id)
+            .join(User, User.id == PropertyAgent.agent_id)
+            .where(PropertyAgent.property_id == Property.id, User.role == "agent", *extra)
+            .correlate(Property)
+        )
+        created = (
+            select(User.id)
+            .where(User.id == Property.created_by_id, User.role == "agent", *extra)
+            .correlate(Property)
+        )
+        return or_(assigned.exists(), created.exists())
+
+    return and_(managed(), not_(managed(User.is_active.is_(True))))
+
+
+async def is_suspended(db: AsyncSession, property_id: int) -> bool:
+    found = await db.scalar(select(Property.id).where(Property.id == property_id, _suspended()))
+    return found is not None
+
+
+async def ensure_listed(db: AsyncSession, prop: Property) -> None:
+    if await is_suspended(db, prop.id):
+        raise PropertyUnavailable()
 
 
 class PropertyForbidden(AppError):
@@ -84,11 +117,14 @@ class PropertyFilters:
     include_deleted: bool = False
     status: str | None = None  # None = every status (staff views); public passes "ACTIVE"
     ids: list[int] | None = None  # restrict to these ids (agent's own listings)
+    public: bool = False  # also hide listings whose agents are all deactivated
 
 
 def _apply_filters(stmt, f: PropertyFilters):
     if not f.include_deleted:
         stmt = stmt.where(Property.deleted_at.is_(None))
+    if f.public:
+        stmt = stmt.where(not_(_suspended()))
     if f.status:
         stmt = stmt.where(Property.status == f.status)
     if f.ids is not None:
@@ -98,7 +134,12 @@ def _apply_filters(stmt, f: PropertyFilters):
     if f.location:
         stmt = stmt.where(Property.location.ilike(_like(f.location), escape="\\"))
     if f.type:
-        stmt = stmt.where(func.lower(Property.type) == f.type.strip().lower())
+        wanted = f.type.strip().lower()
+        match = func.lower(Property.type) == wanted
+        # "Monthly" / "Yearly" / "Nightly" describe billing, whatever `type` holds
+        if wanted in TYPE_TO_PERIOD:
+            match = or_(match, Property.period == TYPE_TO_PERIOD[wanted])
+        stmt = stmt.where(match)
     if f.price_min is not None:
         stmt = stmt.where(Property.price >= f.price_min)
     if f.price_max is not None:

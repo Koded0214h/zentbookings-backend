@@ -61,11 +61,15 @@ async def test_dashboard_requires_staff(client, registered_user):
 
 async def test_dashboard_scoped_to_assigned_properties_for_agent(client, admin_auth, agent_auth):
     pid = (
-        await client.post("/api/properties", json=sample_property(), headers=admin_auth)
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+        )
     ).json()["id"]
     other_pid = (
         await client.post(
-            "/api/properties", json=sample_property(title="Not mine"), headers=admin_auth
+            "/api/properties",
+            json=sample_property(title="Not mine", period="Per Night"),
+            headers=admin_auth,
         )
     ).json()["id"]
     await client.post(
@@ -90,7 +94,9 @@ async def test_dashboard_reflects_wallet_after_settlement(
     client, admin_auth, session_factory, fake_bachs_for_dashboard
 ):
     pid = (
-        await client.post("/api/properties", json=sample_property(), headers=admin_auth)
+        await client.post(
+            "/api/properties", json=sample_property(period="Per Night"), headers=admin_auth
+        )
     ).json()["id"]
     check_in, check_out = _dates()
     created = await client.post(
@@ -136,5 +142,5 @@ async def test_dashboard_reflects_wallet_after_settlement(
     assert dash.status_code == 200
     assert dash.json()["activeBookings"] == 1
     assert dash.json()["totalEarnings"] > 0
-    assert dash.json()["pendingPayouts"] == dash.json()["totalEarnings"]
+    assert dash.json()["pendingPayouts"] == 0  # nothing requested yet
     assert len(dash.json()["monthlyRevenue"]) == 1

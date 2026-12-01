@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.models.booking import ACTIVE_BOOKING_STATUSES, Booking
-from app.models.property import Property
+from app.models.property import PERIOD_NIGHTS, Property
 from app.models.user import User
 from app.schemas.booking import BookingCreate
 from app.services import property_service
@@ -72,6 +72,7 @@ async def create_booking(
     db: AsyncSession, data: BookingCreate, *, user: User | None
 ) -> tuple[Booking, Property]:
     prop = property_service.ensure_bookable(await db.get(Property, data.property_id))
+    await property_service.ensure_listed(db, prop)
 
     name = data.guest_name or (user.full_name if user else None)
     email = data.guest_email or (user.email if user else None)
@@ -90,10 +91,11 @@ async def create_booking(
         raise DatesUnavailable("checkIn cannot be in the past.")
 
     nights = (data.check_out - data.check_in).days
-    if nights < prop.minimum_stay_nights:
-        raise DatesUnavailable(
-            f"This listing requires a minimum stay of {prop.minimum_stay_nights} night(s)."
-        )
+    # `price` is per night, month or year; a stay can't be shorter than one unit
+    unit = PERIOD_NIGHTS.get(prop.period, 1)
+    minimum = max(prop.minimum_stay_nights, unit)
+    if nights < minimum:
+        raise DatesUnavailable(f"This listing requires a minimum stay of {minimum} night(s).")
     if data.guests > prop.max_guests:
         raise AppError(
             422, "validation_error", f"This listing allows at most {prop.max_guests} guest(s)."
@@ -102,7 +104,7 @@ async def create_booking(
     if await _has_overlap(db, prop.id, data.check_in, data.check_out):
         raise DatesUnavailable()
 
-    subtotal = prop.price * nights
+    subtotal = (prop.price * nights + unit // 2) // unit  # pro rata beyond one unit
     base_amount = subtotal + prop.cleaning_fee + prop.security_deposit
     processing_fee = (base_amount * settings.PROCESSING_FEE_PERCENT + 50) // 100
     total = base_amount + processing_fee
@@ -117,7 +119,7 @@ async def create_booking(
         check_out=data.check_out,
         nights=nights,
         guests=data.guests,
-        price_per_night=prop.price,
+        price_per_night=(prop.price + unit // 2) // unit,
         cleaning_fee=prop.cleaning_fee,
         security_deposit=prop.security_deposit,
         subtotal=subtotal,

@@ -9,14 +9,17 @@ from app.core.database import Base
 from app.models.user import TimestampMixin, _utcnow
 
 # Values the PRD's Property model constrains to a closed set.
-PERIODS = ("Per Month", "Per Night")
+PERIODS = ("Per Month", "Per Night", "Per Year")
+# nights covered by one unit of `price`
+PERIOD_NIGHTS = {"Per Night": 1, "Per Month": 30, "Per Year": 365}
 CATEGORIES = ("Rent", "Shortlet")
 # Frontend "Type" filter — free string, but these are the values we seed / derive.
 PROPERTY_TYPES = ("Monthly", "Yearly", "Nightly", "Weekly")
 CANCELLATION_POLICIES = ("Flexible", "Moderate", "Strict")
 PROPERTY_STATUSES = ("ACTIVE", "PAUSED")
 
-_PERIOD_TO_TYPE = {"Per Month": "Monthly", "Per Night": "Nightly"}
+_PERIOD_TO_TYPE = {"Per Month": "Monthly", "Per Night": "Nightly", "Per Year": "Yearly"}
+TYPE_TO_PERIOD = {v.lower(): k for k, v in _PERIOD_TO_TYPE.items()}
 
 
 def derive_type(period: str) -> str:

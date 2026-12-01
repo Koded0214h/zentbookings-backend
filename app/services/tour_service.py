@@ -52,6 +52,7 @@ async def create_tour(
     db: AsyncSession, data: TourCreate, *, user: User | None
 ) -> tuple[Tour, Property]:
     prop = property_service.ensure_bookable(await db.get(Property, data.property_id))
+    await property_service.ensure_listed(db, prop)
 
     # Resolve visitor identity: explicit fields win, else fall back to the account.
     name = data.visitor_name or (user.full_name if user else None)

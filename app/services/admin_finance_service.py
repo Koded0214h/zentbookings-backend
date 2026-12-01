@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from math import ceil
 
 from sqlalchemy import func, or_, select
@@ -50,6 +50,7 @@ async def dashboard(db: AsyncSession) -> dict:
                 func.coalesce(func.sum(EscrowAllocation.processing_fee), 0),
                 func.coalesce(func.sum(EscrowAllocation.agent_amount), 0),
                 func.coalesce(func.sum(EscrowAllocation.platform_amount), 0),
+                func.coalesce(func.sum(EscrowAllocation.security_deposit), 0),
             )
         )
     ).one()
@@ -93,12 +94,13 @@ async def dashboard(db: AsyncSession) -> dict:
 
     return {
         "gross_collections": gross,
-        "booking_revenue": int(split[0]) - int(split[1]),
+        "booking_revenue": int(split[0]) - int(split[1]) - int(split[4]),
         "processing_fees": int(split[1]),
         "agent_share": int(split[2]),
         "platform_revenue": int(split[3]),
         "refunded_amount": int(adjustments.get("REFUND", 0)),
         "chargeback_amount": int(adjustments.get("CHARGEBACK", 0)),
+        "deposits_held": max(int(split[4]) - int(adjustments.get("DEPOSIT_REFUND", 0)), 0),
         "wallet_liability": int(
             await db.scalar(select(func.coalesce(func.sum(Wallet.balance), 0))) or 0
         ),
@@ -183,6 +185,25 @@ async def adjustments(db: AsyncSession, payment_id: str) -> list[PaymentAdjustme
     )
 
 
+async def _apply_completed(db: AsyncSession, row: PaymentAdjustment) -> None:
+    """Side effects of money having actually gone back to the guest."""
+    await wallet_service.claw_back_agent_share(db, row)
+    payment = await db.get(Payment, row.payment_id)
+    returned = await db.scalar(
+        select(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).where(
+            PaymentAdjustment.payment_id == row.payment_id,
+            PaymentAdjustment.status == "COMPLETED",
+        )
+    )
+    if int(returned) < payment.amount:
+        return
+    # fully returned: release the dates of a stay that hasn't finished
+    booking = await db.get(Booking, payment.booking_id)
+    if booking.status in ("CONFIRMED", "ACTIVE") and booking.check_out >= date.today():
+        booking.status = "CANCELLED"
+        await db.flush()
+
+
 async def create_adjustment(
     db: AsyncSession,
     *,
@@ -211,6 +232,21 @@ async def create_adjustment(
         raise AppError(
             409, "adjustment_exceeds_payment", "Adjustments cannot exceed the payment amount."
         )
+    if adjustment_type == "DEPOSIT_REFUND":
+        deposit = await db.scalar(
+            select(Booking.security_deposit).where(Booking.id == payment.booking_id)
+        )
+        returned = await db.scalar(
+            select(func.coalesce(func.sum(PaymentAdjustment.amount), 0)).where(
+                PaymentAdjustment.payment_id == payment.id,
+                PaymentAdjustment.type == "DEPOSIT_REFUND",
+                PaymentAdjustment.status.in_(("PENDING", "COMPLETED")),
+            )
+        )
+        if int(returned) + amount > int(deposit or 0):
+            raise AppError(
+                409, "adjustment_exceeds_deposit", "That is more than the deposit still held."
+            )
     now = datetime.now(UTC)
     row = PaymentAdjustment(
         payment_id=payment.id,
@@ -226,7 +262,7 @@ async def create_adjustment(
     db.add(row)
     await db.flush()
     if status == "COMPLETED":
-        await wallet_service.claw_back_agent_share(db, row)
+        await _apply_completed(db, row)
     return row
 
 
@@ -245,5 +281,5 @@ async def update_adjustment(
     row.completed_at = datetime.now(UTC) if status == "COMPLETED" else None
     await db.flush()
     if newly_completed:
-        await wallet_service.claw_back_agent_share(db, row)
+        await _apply_completed(db, row)
     return row

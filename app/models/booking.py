@@ -162,6 +162,10 @@ class EscrowAllocation(TimestampMixin, Base):
     )
     gross_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     processing_fee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # the guest's refundable deposit: held by the platform, in neither share
+    security_deposit: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     agent_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     platform_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     agent_percent: Mapped[int] = mapped_column(Integer, nullable=False)
