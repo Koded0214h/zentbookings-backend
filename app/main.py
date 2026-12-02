@@ -13,10 +13,12 @@ from app.api.routes import (
     bookings,
     media,
     messaging,
+    newsletter,
     observability,
     payments,
     properties,
     public_agents,
+    saved,
     staff,
     tours,
 )
@@ -74,6 +76,8 @@ def create_app() -> FastAPI:
     app.include_router(bookings.router, prefix=settings.API_PREFIX)
     app.include_router(payments.router, prefix=settings.API_PREFIX)
     app.include_router(messaging.router, prefix=settings.API_PREFIX)
+    app.include_router(newsletter.router, prefix=settings.API_PREFIX)
+    app.include_router(saved.router, prefix=settings.API_PREFIX)
     app.include_router(observability.router)  # no /api prefix, no auth
 
     if not settings.PROD:

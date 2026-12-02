@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppError
 from app.models.property import Property
 from app.models.staff import AgentProfile, PropertyAgent, StaffSettings
-from app.models.user import User
+from app.models.user import OAuthAccount, User
 from app.services import auth_service
 
 ROLES = ("user", "agent", "admin")
@@ -73,14 +73,48 @@ async def get_user(db: AsyncSession, user_id: str) -> User:
 
 
 async def _other_active_admins(db: AsyncSession, exclude_id: str) -> int:
+    """Admins who can actually sign in: an invite nobody has accepted yet doesn't count."""
+    can_sign_in = or_(
+        User.hashed_password.is_not(None),
+        select(OAuthAccount.id).where(OAuthAccount.user_id == User.id).exists(),
+    )
     return int(
         await db.scalar(
-            select(func.count()).select_from(User).where(
-                User.role == "admin", User.is_active.is_(True), User.id != exclude_id
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.role == "admin", User.is_active.is_(True), User.id != exclude_id, can_sign_in
             )
         )
         or 0
     )
+
+
+async def listing_counts(db: AsyncSession, user_ids: list[int | str]) -> dict[str, int]:
+    """Live listings each staff member created or is assigned to."""
+    if not user_ids:
+        return {}
+    pairs = set(
+        (
+            await db.execute(
+                select(Property.created_by_id, Property.id).where(
+                    Property.created_by_id.in_(user_ids), Property.deleted_at.is_(None)
+                )
+            )
+        ).all()
+    ) | set(
+        (
+            await db.execute(
+                select(PropertyAgent.agent_id, PropertyAgent.property_id)
+                .join(Property, Property.id == PropertyAgent.property_id)
+                .where(PropertyAgent.agent_id.in_(user_ids), Property.deleted_at.is_(None))
+            )
+        ).all()
+    )
+    counts: dict[str, int] = {uid: 0 for uid in user_ids}
+    for uid, _pid in pairs:
+        counts[uid] += 1
+    return counts
 
 
 async def set_role(db: AsyncSession, user: User, new_role: str) -> User:
@@ -192,6 +226,27 @@ async def get_or_create_settings(db: AsyncSession, user_id: str) -> StaffSetting
         db.add(settings_row)
         await db.flush()
     return settings_row
+
+
+def _name_tokens(value: str | None) -> set[str]:
+    import re
+
+    return {t for t in re.split(r"[^a-z]+", (value or "").lower()) if len(t) > 1}
+
+
+def check_payout_name(user: User, account_name: str | None) -> None:
+    """We can't resolve a bank account with the provider, so at least make sure the
+    account is in the agent's own verified name: money must not go to a third party."""
+    if not account_name or user.role == "admin":
+        return
+    mine = _name_tokens(user.nin_verified_name) or _name_tokens(user.full_name)
+    shared = mine & _name_tokens(account_name)
+    if mine and len(shared) < min(2, len(mine)):
+        raise AppError(
+            422,
+            "payout_name_mismatch",
+            "The account name must match your verified name; payouts to others are not allowed.",
+        )
 
 
 async def update_settings(db: AsyncSession, user_id: str, changes: dict) -> StaffSettings:

@@ -173,6 +173,18 @@ async def get_payment(db: AsyncSession, payment_id: str) -> tuple[Payment, str, 
     return row
 
 
+async def pending_adjustments(db: AsyncSession, *, status: str = "PENDING") -> list[tuple]:
+    """Refunds waiting for an admin to send the money back and mark them complete."""
+    rows = await db.execute(
+        select(PaymentAdjustment, Payment.reference, Booking.guest_email, Booking.confirmation_code)
+        .join(Payment, Payment.id == PaymentAdjustment.payment_id)
+        .join(Booking, Booking.id == Payment.booking_id)
+        .where(PaymentAdjustment.status == status)
+        .order_by(PaymentAdjustment.created_at)
+    )
+    return list(rows.all())
+
+
 async def adjustments(db: AsyncSession, payment_id: str) -> list[PaymentAdjustment]:
     return list(
         (
@@ -213,7 +225,7 @@ async def create_adjustment(
     reason: str,
     status: str,
     provider_reference: str | None,
-    admin_id: str,
+    admin_id: str | None,
 ) -> PaymentAdjustment:
     # serialise adjustments on one payment so the cap below can't be raced past
     await db.execute(select(Payment.id).where(Payment.id == payment.id).with_for_update())

@@ -19,7 +19,7 @@ from app.schemas.tour import (
     TourOut,
     TourPatch,
 )
-from app.services import audit, tour_service
+from app.services import audit, auth_service, tour_service
 from app.services.email import EmailSender, get_email_sender
 from app.services.notifications import notify_tour
 from app.services.tour_service import TourFilters, TourForbidden
@@ -42,8 +42,10 @@ async def _title(db, property_id: int) -> str:
 
 
 async def _queue_email(
-    background: BackgroundTasks, sender: EmailSender, tour: Tour, title: str, kind: str
+    db, background: BackgroundTasks, sender: EmailSender, tour: Tour, title: str, kind: str
 ) -> None:
+    if not await auth_service.wants_email(db, tour.visitor_email):
+        return
     background.add_task(
         notify_tour,
         sender,
@@ -72,6 +74,7 @@ async def create_tour(
     tour, prop = await tour_service.create_tour(db, payload, user=user)
     await db.commit()
     await _queue_email(
+        db,
         background,
         sender,
         tour,
@@ -125,7 +128,9 @@ async def guest_cancel_tour(
     )
     await tour_service.cancel_tour(db, tour)
     await db.commit()
-    await _queue_email(background, sender, tour, await _title(db, tour.property_id), "cancelled")
+    await _queue_email(
+        db, background, sender, tour, await _title(db, tour.property_id), "cancelled"
+    )
     return TourOut.model_validate(tour)
 
 
@@ -156,7 +161,9 @@ async def cancel_tour(
         ip=request.client.host if request.client else None,
     )
     await db.commit()
-    await _queue_email(background, sender, tour, await _title(db, tour.property_id), "cancelled")
+    await _queue_email(
+        db, background, sender, tour, await _title(db, tour.property_id), "cancelled"
+    )
     return TourOut.model_validate(tour)
 
 
@@ -176,7 +183,9 @@ async def confirm_tour(
         target_id=tour_id, ip=request.client.host if request.client else None,
     )
     await db.commit()
-    await _queue_email(background, sender, tour, await _title(db, tour.property_id), "confirmed")
+    await _queue_email(
+        db, background, sender, tour, await _title(db, tour.property_id), "confirmed"
+    )
     return TourOut.model_validate(tour)
 
 
@@ -211,6 +220,6 @@ async def patch_tour(
     await db.commit()
     if rescheduled:
         await _queue_email(
-            background, sender, tour, await _title(db, tour.property_id), "rescheduled"
+            db, background, sender, tour, await _title(db, tour.property_id), "rescheduled"
         )
     return TourOut.model_validate(tour)

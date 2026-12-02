@@ -17,6 +17,7 @@ from app.models.booking import (
 )
 from app.models.property import Property
 from app.models.staff import StaffSettings
+from app.models.user import User
 from app.schemas.staff import AgentEscrowItem, AgentEscrowListResponse
 from app.services.payment_providers import get_payment_provider
 
@@ -136,6 +137,11 @@ async def review_payout(
     if row.status != "PENDING":
         raise AppError(409, "payout_already_reviewed", "Payout request was already reviewed.")
     if approve:
+        owner = await db.get(User, row.agent_id)
+        if owner is None or not owner.is_active:
+            raise AppError(
+                409, "agent_inactive", "This agent is deactivated. Reject the payout instead."
+            )
         wallet = await db.scalar(
             select(Wallet).where(Wallet.user_id == row.agent_id).with_for_update()
         )

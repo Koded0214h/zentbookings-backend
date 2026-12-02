@@ -18,7 +18,7 @@ from app.schemas.booking import (
     GuestBookingAction,
     PaymentInit,
 )
-from app.services import audit, booking_service, oauth, payment_service, staff_service
+from app.services import audit, auth_service, booking_service, oauth, payment_service, staff_service
 from app.services.booking_service import BookingFilters, BookingForbidden
 from app.services.email import EmailSender, get_email_sender
 from app.services.email import templates as tmpl
@@ -48,14 +48,25 @@ async def _title(db, property_id: int) -> str:
 
 
 async def _queue_cancel_email(
-    background: BackgroundTasks, sender: EmailSender, db, booking: Booking
+    background: BackgroundTasks, sender: EmailSender, db, booking: Booking, outcome=None
 ) -> None:
+    if not await auth_service.wants_email(db, booking.guest_email):
+        return
+    refund_note = None
+    if outcome is not None and (outcome.refund_amount or outcome.deposit_returned):
+        parts = []
+        if outcome.refund_amount:
+            parts.append(f"₦{outcome.refund_amount:,} ({outcome.percent}% of your stay)")
+        if outcome.deposit_returned:
+            parts.append(f"your ₦{outcome.deposit_returned:,} security deposit")
+        refund_note = "We will return " + " and ".join(parts) + " to your original payment method."
     rendered = tmpl.booking_cancelled(
         guest_name=booking.guest_name,
         property_title=await _title(db, booking.property_id),
         check_in=booking.check_in,
         check_out=booking.check_out,
         confirmation_code=booking.confirmation_code,
+        refund_note=refund_note,
     )
     background.add_task(_send, sender, booking.guest_email, rendered)
 
@@ -131,9 +142,9 @@ async def guest_cancel_booking(
     booking = await booking_service.get_booking_for_guest(
         db, code=payload.confirmation_code, email=payload.email
     )
-    await booking_service.cancel_booking(db, booking)
+    outcome = await booking_service.cancel_booking(db, booking)
     await db.commit()
-    await _queue_cancel_email(background, sender, db, booking)
+    await _queue_cancel_email(background, sender, db, booking, outcome)
     return BookingOut.model_validate(booking)
 
 
@@ -157,7 +168,7 @@ async def cancel_booking(
     booking = await booking_service.get_booking(db, booking_id)
     if not _is_staff(user) and booking.user_id != user.id:
         raise BookingForbidden()
-    await booking_service.cancel_booking(db, booking)
+    outcome = await booking_service.cancel_booking(db, booking, by_staff=_is_staff(user))
     await audit.record(
         db,
         actor_id=user.id,
@@ -168,5 +179,5 @@ async def cancel_booking(
         ip=request.client.host if request.client else None,
     )
     await db.commit()
-    await _queue_cancel_email(background, sender, db, booking)
+    await _queue_cancel_email(background, sender, db, booking, outcome)
     return BookingOut.model_validate(booking)

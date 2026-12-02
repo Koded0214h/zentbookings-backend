@@ -12,7 +12,7 @@ from app.models.property import Property
 from app.models.staff import PropertyAgent
 from app.models.user import User
 from app.schemas.booking import PaymentHistoryItem, PaymentHistoryResponse
-from app.services import wallet_service
+from app.services import admin_finance_service, wallet_service
 from app.services.payment_providers import get_payment_provider
 
 
@@ -58,6 +58,15 @@ async def mark_paid_and_settle(db: AsyncSession, payment: Payment, event_data: d
 
     payment.status = "SUCCESS"
     payment.raw_payload = event_data
+    if booking is not None and booking.status == "CANCELLED":
+        # paid after the booking expired or was cancelled: nothing was reserved
+        await db.flush()
+        await admin_finance_service.create_adjustment(
+            db, payment=payment, adjustment_type="REFUND", amount=payment.amount,
+            reason="Paid after the booking was cancelled or expired", status="PENDING",
+            provider_reference=None, admin_id=None,
+        )
+        return booking
 
     if booking is not None and booking.status == "PENDING_PAYMENT":
         booking.status = "CONFIRMED"

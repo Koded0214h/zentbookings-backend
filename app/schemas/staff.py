@@ -35,6 +35,8 @@ class AdminUserOut(CamelModel):
     last_login_method: str | None = None
     last_seen_at: datetime | None = None
     created_at: datetime | None = None
+    # live (not deleted) listings the person created or is assigned to; staff only
+    listing_count: int | None = None
 
     @field_serializer("last_login_at", "last_seen_at", "created_at", when_used="json")
     def _ser_dt(self, v: datetime | None) -> str | None:
@@ -125,9 +127,12 @@ class AttendanceSummaryResponse(CamelModel):
 class AuditEntryOut(CamelModel):
     id: str
     actor_user_id: str | None = None
+    actor_email: str | None = None
+    actor_name: str | None = None
     action: str
     target_type: str
     target_id: str
+    target_label: str | None = None
     metadata: dict
     ip: str | None = None
     created_at: datetime | None = None
@@ -399,6 +404,12 @@ class PaymentAdjustmentOut(CamelModel):
     created_by: str | None = None
     completed_at: datetime | None = None
     created_at: datetime
+
+
+class PendingAdjustmentOut(PaymentAdjustmentOut):
+    payment_reference: str
+    guest_email: str
+    confirmation_code: str
 
 
 class AdminPaymentDetailOut(AdminPaymentOut):

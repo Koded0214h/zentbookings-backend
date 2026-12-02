@@ -6,15 +6,19 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
+from pydantic import EmailStr
 from sqlalchemy import func, select
 
 from app.api.deps import AdminUser, DbSession
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.models.booking import Booking, EscrowAllocation, Payment, PayoutRequest, Wallet
+from app.models.engagement import NewsletterSubscriber
 from app.models.staff import AgentApplication, AuditLog
+from app.models.user import User
 from app.schemas.booking import BookingOut
+from app.schemas.common import CamelModel
 from app.schemas.staff import (
     AdminBookingUpdate,
     AdminDashboardOut,
@@ -47,6 +51,7 @@ from app.schemas.staff import (
     PaymentAdjustmentUpdate,
     PayoutOut,
     PayoutReview,
+    PendingAdjustmentOut,
     PlatformConfigOut,
     PropertyAgentsOut,
     RoleUpdate,
@@ -57,6 +62,8 @@ from app.services import (
     admin_finance_service,
     attendance_service,
     audit,
+    booking_service,
+    newsletter_service,
     staff_service,
     wallet_service,
 )
@@ -181,6 +188,102 @@ async def create_payment_adjustment(
     )
     await db.commit()
     return PaymentAdjustmentOut.model_validate(row)
+
+
+class NewsletterSummaryOut(CamelModel):
+    active: int
+    enabled: bool
+    last_sent_at: datetime | None = None
+    last_recipients: int | None = None
+    last_failed: int | None = None
+    last_listing_count: int | None = None
+
+
+class DigestSendRequest(CamelModel):
+    test_email: EmailStr | None = None  # send one copy here instead of to subscribers
+    force: bool = False  # send again even though this week's digest already went out
+
+
+class DigestSendResult(CamelModel):
+    sent: int
+    failed: int
+    listings: int
+    reason: str | None = None
+
+
+@router.get("/newsletter/summary", response_model=NewsletterSummaryOut)
+async def newsletter_summary(db: DbSession, _admin: AdminUser) -> NewsletterSummaryOut:
+    return NewsletterSummaryOut(**await newsletter_service.summary(db))
+
+
+@router.get("/newsletter/preview", response_class=HTMLResponse)
+async def newsletter_preview(db: DbSession, _admin: AdminUser) -> str:
+    """Exactly what subscribers would get now (or the newest listings if none are new)."""
+    listings = await newsletter_service.new_listings(db, since=None)
+    if not listings:
+        return "<p>There are no public listings yet, so no digest would be sent.</p>"
+    return newsletter_service.render(listings, unsubscribe="#").html
+
+
+@router.post("/newsletter/send", response_model=DigestSendResult)
+async def send_newsletter(
+    payload: DigestSendRequest,
+    db: DbSession,
+    admin: AdminUser,
+    sender: SenderDep,
+    request: Request,
+) -> DigestSendResult:
+    result = await newsletter_service.send_digest(
+        db, sender, force=payload.force, test_to=payload.test_email
+    )
+    await audit.record(
+        db,
+        actor_id=admin.id,
+        action="newsletter.test" if payload.test_email else "newsletter.send",
+        target_type="newsletter",
+        target_id="weekly",
+        metadata={"sent": result.sent, "failed": result.failed, "reason": result.reason},
+        ip=_ip(request),
+    )
+    await db.commit()
+    return DigestSendResult(
+        sent=result.sent, failed=result.failed, listings=result.listings, reason=result.reason
+    )
+
+
+class NewsletterSubscribersOut(CamelModel):
+    active: int
+    emails: list[str]
+
+
+@router.get("/newsletter/subscribers", response_model=NewsletterSubscribersOut)
+async def newsletter_subscribers(db: DbSession, _admin: AdminUser) -> NewsletterSubscribersOut:
+    rows = await db.scalars(
+        select(NewsletterSubscriber.email)
+        .where(NewsletterSubscriber.is_active)
+        .order_by(NewsletterSubscriber.created_at)
+    )
+    emails = list(rows.all())
+    return NewsletterSubscribersOut(active=len(emails), emails=emails)
+
+
+@router.get("/payment-adjustments", response_model=list[PendingAdjustmentOut])
+async def list_pending_adjustments(
+    db: DbSession,
+    _admin: AdminUser,
+    status_: Annotated[str, Query(alias="status")] = "PENDING",
+) -> list[PendingAdjustmentOut]:
+    """Refunds that are waiting for an admin to send the money and mark them complete."""
+    rows = await admin_finance_service.pending_adjustments(db, status=status_.upper())
+    return [
+        PendingAdjustmentOut(
+            **PaymentAdjustmentOut.model_validate(adj).model_dump(),
+            payment_reference=reference,
+            guest_email=email,
+            confirmation_code=code,
+        )
+        for adj, reference, email, code in rows
+    ]
 
 
 @router.patch("/payment-adjustments/{adjustment_id}", response_model=PaymentAdjustmentOut)
@@ -404,7 +507,10 @@ async def update_booking(
             raise BookingStateError(
                 f"Booking cannot move from {booking.status} to {payload.status}."
             )
-        booking.status = payload.status
+        if payload.status == "CANCELLED":
+            await booking_service.cancel_booking(db, booking, by_staff=True)
+        else:
+            booking.status = payload.status
     if "notes" in payload.model_fields_set:
         booking.notes = payload.notes
     await audit.record(
@@ -547,8 +653,14 @@ async def list_users(
     rows, total, pages = await staff_service.list_users(
         db, filters=UserFilters(role=role, is_active=is_active, q=q), page=page, limit=limit
     )
+    counts = await staff_service.listing_counts(db, [r.id for r in rows if r.role != "user"])
+    users = []
+    for r in rows:
+        out = AdminUserOut.model_validate(r)
+        out.listing_count = counts.get(r.id) if r.role != "user" else None
+        users.append(out)
     return AdminUserListResponse(
-        users=[AdminUserOut.model_validate(r) for r in rows],
+        users=users,
         total=total,
         page=page,
         limit=limit,
@@ -893,13 +1005,28 @@ async def list_audit(
         .scalars()
         .all()
     )
+    wanted = {r.actor_user_id for r in rows if r.actor_user_id} | {
+        r.target_id for r in rows if r.target_type == "user"
+    }
+    actors = (
+        {u.id: u for u in (await db.scalars(select(User).where(User.id.in_(wanted)))).all()}
+        if wanted
+        else {}
+    )
     entries = [
         AuditEntryOut(
             id=r.id,
             actor_user_id=r.actor_user_id,
+            actor_email=actors[r.actor_user_id].email if r.actor_user_id in actors else None,
+            actor_name=actors[r.actor_user_id].full_name if r.actor_user_id in actors else None,
             action=r.action,
             target_type=r.target_type,
             target_id=r.target_id,
+            target_label=(
+                actors[r.target_id].email
+                if r.target_type == "user" and r.target_id in actors
+                else None
+            ),
             metadata=r.audit_metadata,
             ip=r.ip,
             created_at=r.created_at,

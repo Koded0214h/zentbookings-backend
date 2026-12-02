@@ -8,7 +8,7 @@ from app.api.deps import CurrentUser, DbSession
 from app.core.config import settings
 from app.models.property import Property
 from app.schemas.booking import PaymentHistoryResponse
-from app.services import payment_service, wallet_service
+from app.services import auth_service, payment_service, wallet_service
 from app.services.email import EmailSender, get_email_sender
 from app.services.email import templates as tmpl
 from app.services.payment_providers import get_payment_provider
@@ -68,7 +68,7 @@ async def bachs_webhook(
         payment_service.validate_settlement(payment, data)
         booking = await payment_service.mark_paid_and_settle(db, payment, data)
         await db.commit()
-        if booking is not None:
+        if booking is not None and await auth_service.wants_email(db, booking.guest_email):
             prop = await db.get(Property, booking.property_id)
             rendered = tmpl.booking_confirmed(
                 guest_name=booking.guest_name,

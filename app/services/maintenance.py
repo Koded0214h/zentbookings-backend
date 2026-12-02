@@ -13,7 +13,8 @@ from app.core.database import SessionLocal
 from app.models.property import Property
 from app.models.staff import AuditLog
 from app.models.user import EmailOtp, OAuthState, PasswordResetToken, TokenDenylist
-from app.services import attendance_service, booking_service, media
+from app.services import attendance_service, booking_service, media, newsletter_service
+from app.services.email import get_email_sender
 
 logger = logging.getLogger("zent.maintenance")
 
@@ -94,6 +95,28 @@ async def prune_audit(db: AsyncSession, *, now: datetime | None = None) -> int:
     return result.rowcount or 0
 
 
+async def advance_stays(db: AsyncSession, *, today=None) -> int:
+    """CONFIRMED -> ACTIVE on the check-in day, then COMPLETED once the stay is over."""
+    from datetime import date
+
+    from sqlalchemy import update
+
+    from app.models.booking import Booking
+
+    today = today or date.today()
+    done = await db.execute(
+        update(Booking)
+        .where(Booking.status.in_(("CONFIRMED", "ACTIVE")), Booking.check_out <= today)
+        .values(status="COMPLETED")
+    )
+    started = await db.execute(
+        update(Booking)
+        .where(Booking.status == "CONFIRMED", Booking.check_in <= today)
+        .values(status="ACTIVE")
+    )
+    return (done.rowcount or 0) + (started.rowcount or 0)
+
+
 async def run_cleanup_once() -> dict[str, int]:
     """One maintenance pass using the app's own engine. Usable from a cron/CLI."""
     async with SessionLocal() as db:
@@ -104,7 +127,16 @@ async def run_cleanup_once() -> dict[str, int]:
         counts["expired_bookings"] = await booking_service.expire_unpaid(
             db, older_than_minutes=settings.BOOKING_PAYMENT_TIMEOUT_MINUTES
         )
+        counts["stays_advanced"] = await advance_stays(db)
         await db.commit()
+        if settings.NEWSLETTER_DIGEST_ENABLED and newsletter_service.is_send_time(
+            datetime.now(UTC)
+        ):
+            try:
+                sent = await newsletter_service.send_digest(db, get_email_sender())
+                counts["newsletter_sent"] = sent.sent
+            except Exception:
+                logger.exception("[maintenance] newsletter digest failed")
         counts["pruned_audit"] = await prune_audit(db)
         try:
             counts["orphan_media"] = await sweep_orphan_media(db)

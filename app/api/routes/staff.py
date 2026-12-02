@@ -139,8 +139,8 @@ async def get_my_settings(db: DbSession, user: StaffUser) -> StaffSettingsOut:
 async def update_my_settings(
     payload: StaffSettingsUpdate, db: DbSession, user: StaffUser
 ) -> StaffSettingsOut:
-    row = await staff_service.update_settings(
-        db, user.id, payload.model_dump(exclude_unset=True)
-    )
+    changes = payload.model_dump(exclude_unset=True)
+    staff_service.check_payout_name(user, changes.get("payout_account_name"))
+    row = await staff_service.update_settings(db, user.id, changes)
     await db.commit()
     return StaffSettingsOut.model_validate(row)

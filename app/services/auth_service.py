@@ -69,6 +69,15 @@ async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
     return res.scalar_one_or_none()
 
 
+async def wants_email(db: AsyncSession, email: str) -> bool:
+    """False only if the address belongs to an account that opted out of booking and
+    viewing emails. Sign-in, verification and password emails ignore this."""
+    wanted = await db.scalar(
+        select(User.email_notifications).where(User.email == normalize_email(email))
+    )
+    return wanted is not False
+
+
 async def register_user(db: AsyncSession, data: RegisterRequest) -> User:
     if await get_user_by_email(db, data.email):
         raise EmailAlreadyExists()

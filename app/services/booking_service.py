@@ -10,11 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.models.booking import ACTIVE_BOOKING_STATUSES, Booking
+from app.models.booking import ACTIVE_BOOKING_STATUSES, Booking, Payment
 from app.models.property import PERIOD_NIGHTS, Property
 from app.models.user import User
 from app.schemas.booking import BookingCreate
-from app.services import property_service
+from app.services import admin_finance_service, property_service
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 
@@ -192,14 +192,75 @@ async def list_bookings(
     return list(rows), total, ceil(total / limit) if limit else 0
 
 
-async def cancel_booking(db: AsyncSession, booking: Booking) -> Booking:
+# (days before check-in at least, share of rent+cleaning returned). The deposit always
+# goes back; the processing fee is kept unless staff cancel.
+REFUND_RULES: dict[str, tuple[tuple[int, int], ...]] = {
+    "Flexible": ((2, 100),),
+    "Moderate": ((7, 100), (2, 50)),
+    "Strict": ((14, 50),),
+}
+
+
+def refund_percent(policy: str, days_before: int) -> int:
+    for min_days, percent in REFUND_RULES.get(policy, REFUND_RULES["Flexible"]):
+        if days_before >= min_days:
+            return percent
+    return 0
+
+
+@dataclass(slots=True)
+class CancelOutcome:
+    booking: Booking
+    refund_amount: int = 0
+    deposit_returned: int = 0
+    percent: int = 0
+
+
+async def cancel_booking(
+    db: AsyncSession, booking: Booking, *, by_staff: bool = False, today: date | None = None
+) -> CancelOutcome:
+    """Cancel a booking. If it was paid, queue the money to go back as PENDING
+    adjustments (an admin completes them once the provider refund is done)."""
     if booking.status == "CANCELLED":
-        return booking
+        return CancelOutcome(booking)
     if booking.status == "COMPLETED":
         raise BookingStateError("A completed booking cannot be cancelled.")
+    was_paid = booking.status in ("CONFIRMED", "ACTIVE")
     booking.status = "CANCELLED"
     await db.flush()
-    return booking
+    if not was_paid:
+        return CancelOutcome(booking)
+
+    payment = await db.scalar(
+        select(Payment).where(Payment.booking_id == booking.id, Payment.status == "SUCCESS")
+    )
+    if payment is None:
+        return CancelOutcome(booking)
+    prop = await db.get(Property, booking.property_id)
+    days_before = (booking.check_in - (today or date.today())).days
+    policy = prop.cancellation_policy if prop else "Flexible"
+    percent = 100 if by_staff else refund_percent(policy, days_before)
+    base = booking.subtotal + booking.cleaning_fee + (booking.processing_fee if by_staff else 0)
+    refund = base * percent // 100
+    who = (
+        "cancelled by staff"
+        if by_staff
+        else f"{policy} policy, {days_before} day(s) before check-in"
+    )
+    outcome = CancelOutcome(booking, refund, booking.security_deposit, percent)
+    if refund > 0:
+        await admin_finance_service.create_adjustment(
+            db, payment=payment, adjustment_type="REFUND", amount=refund,
+            reason=f"Booking cancelled ({who}): {percent}% returned", status="PENDING",
+            provider_reference=None, admin_id=None,
+        )
+    if booking.security_deposit > 0:
+        await admin_finance_service.create_adjustment(
+            db, payment=payment, adjustment_type="DEPOSIT_REFUND", amount=booking.security_deposit,
+            reason="Booking cancelled: security deposit returned", status="PENDING",
+            provider_reference=None, admin_id=None,
+        )
+    return outcome
 
 
 async def expire_unpaid(db: AsyncSession, *, older_than_minutes: int) -> int:

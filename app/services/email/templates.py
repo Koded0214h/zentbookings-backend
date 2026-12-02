@@ -27,7 +27,7 @@ def email_otp(*, first_name: str | None, code: str, ttl_minutes: int) -> Rendere
         f"<h2>Welcome to Zent, {name}.</h2>"
         f"<p>Enter this code to verify your email — it expires in {ttl_minutes} minutes.</p>"
         f"{code_html}"
-        "<p style=\"font-size:13px;color:#888\">Didn't request this? You can ignore this email.</p>"
+        '<p style="font-size:13px;color:#888">Didn\'t request this? You can ignore this email.</p>'
     )
     return RenderedEmail(
         subject=f"Your Zent verification code is {code}",
@@ -45,7 +45,7 @@ def password_reset(*, first_name: str | None, reset_url: str) -> RenderedEmail:
         f"<h2>Reset your password</h2><p>Hi {name}, we received a request to reset your "
         "Zent password. This link expires in one hour.</p>"
         f'<p><a href="{reset_url}">Choose a new password</a></p>'
-        "<p style=\"font-size:13px;color:#888\">If you didn't ask for this, you can ignore "
+        '<p style="font-size:13px;color:#888">If you didn\'t ask for this, you can ignore '
         "this email.</p>"
     )
     return RenderedEmail(
@@ -60,7 +60,7 @@ def staff_invite(*, first_name: str | None, role: str, set_password_url: str) ->
     body = (
         f"<h2>You've been added to Zent</h2><p>Hi {name}, an administrator has "
         f"created a Zent <strong>{role}</strong> account for you. Set your password "
-        f'to get started — this link expires in one hour.</p>'
+        f"to get started — this link expires in one hour.</p>"
         f'<p><a href="{set_password_url}">Set my password</a></p>'
     )
     return RenderedEmail(
@@ -158,7 +158,12 @@ def _dates(check_in, check_out) -> str:
 
 
 def booking_confirmed(
-    *, guest_name: str, property_title: str, check_in, check_out, total_amount: int,
+    *,
+    guest_name: str,
+    property_title: str,
+    check_in,
+    check_out,
+    total_amount: int,
     confirmation_code: str,
 ) -> RenderedEmail:
     when = _dates(check_in, check_out)
@@ -179,19 +184,82 @@ def booking_confirmed(
 
 
 def booking_cancelled(
-    *, guest_name: str, property_title: str, check_in, check_out, confirmation_code: str
+    *,
+    guest_name: str,
+    property_title: str,
+    check_in,
+    check_out,
+    confirmation_code: str,
+    refund_note: str | None = None,
 ) -> RenderedEmail:
     when = _dates(check_in, check_out)
+    extra = f"<p>{refund_note}</p>" if refund_note else ""
     body = (
         f"<h2>Booking cancelled</h2><p>Hi {guest_name}, your booking at "
         f"<strong>{property_title}</strong> for <strong>{when}</strong> "
-        f"({confirmation_code}) has been cancelled.</p>"
+        f"({confirmation_code}) has been cancelled.</p>{extra}"
     )
     return RenderedEmail(
         subject=f"Booking cancelled — {confirmation_code}",
         html=_WRAP.format(body=body),
         text=(
             f"Hi {guest_name}, your booking at {property_title} for {when} "
-            f"({confirmation_code}) has been cancelled."
-        ),
+            f"({confirmation_code}) has been cancelled. {refund_note or ''}"
+        ).strip(),
+    )
+
+
+def newsletter_welcome(*, unsubscribe_url: str) -> RenderedEmail:
+    body = (
+        "<h2>You're subscribed.</h2>"
+        "<p>We'll send you a short note with new Zent listings. No spam.</p>"
+        f'<p style="font-size:12px;color:#888"><a href="{unsubscribe_url}">Unsubscribe</a> '
+        "at any time.</p>"
+    )
+    return RenderedEmail(
+        subject="You're subscribed to Zent updates",
+        html=_WRAP.format(body=body),
+        text=f"You're subscribed to Zent updates. Unsubscribe any time: {unsubscribe_url}",
+    )
+
+
+def weekly_digest(*, listings: list[dict], site_url: str, unsubscribe_url: str) -> RenderedEmail:
+    """`listings`: dicts with id, title, location, price, period, image. Everything that
+    comes from an agent is escaped; nothing here is invented."""
+    from html import escape
+
+    cards, lines = [], []
+    for item in listings:
+        url = f"{site_url}/properties/{int(item['id'])}"
+        price = f"₦{int(item['price']):,} {escape(str(item['period']).lower())}"
+        image = str(item.get("image") or "")
+        pic = (
+            f'<a href="{url}"><img src="{escape(image, quote=True)}" alt="" width="480" '
+            'style="width:100%;max-width:480px;border-radius:12px;display:block"></a>'
+            if image.startswith("https://")
+            else ""
+        )
+        cards.append(
+            f'<div style="margin:0 0 28px">{pic}'
+            f'<h3 style="margin:12px 0 4px"><a href="{url}" style="color:#1a1a1a;'
+            f'text-decoration:none">{escape(item["title"])}</a></h3>'
+            f'<p style="margin:0;color:#555">{escape(item["location"])} · {price}</p>'
+            f'<p style="margin:6px 0 0"><a href="{url}">View listing</a></p></div>'
+        )
+        cost = f"₦{int(item['price']):,} {item['period']}"
+        lines.append(f"- {item['title']} ({item['location']}, {cost}): {url}")
+    count = len(listings)
+    heading = f"{count} new listing{'s' if count != 1 else ''} on Zent"
+    body = (
+        f"<h2>{heading}</h2>{''.join(cards)}"
+        f'<p><a href="{site_url}/properties">Browse all listings</a></p>'
+        f'<p style="font-size:12px;color:#888">You get this because you subscribed at '
+        f'zentbookings.com. <a href="{unsubscribe_url}">Unsubscribe</a></p>'
+    )
+    return RenderedEmail(
+        subject=f"New on Zent: {count} new listing{'s' if count != 1 else ''} this week",
+        html=_WRAP.format(body=body),
+        text=f"{heading}\n\n"
+        + "\n".join(lines)
+        + f"\n\nBrowse all: {site_url}/properties\nUnsubscribe: {unsubscribe_url}",
     )

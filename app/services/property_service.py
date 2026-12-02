@@ -69,6 +69,11 @@ def _suspended():
     return and_(managed(), not_(managed(User.is_active.is_(True))))
 
 
+def suspended_condition():
+    """SQL: the listing's agents are all deactivated (see list filters)."""
+    return _suspended()
+
+
 async def is_suspended(db: AsyncSession, property_id: int) -> bool:
     found = await db.scalar(select(Property.id).where(Property.id == property_id, _suspended()))
     return found is not None

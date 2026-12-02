@@ -65,6 +65,14 @@ class Settings(BaseSettings):
 
     # --- Frontend / CORS -----------------------------------------------------
     FRONTEND_BASE_URL: str = "https://zentbookings.com"
+    # where the API is reachable from outside; used for links inside emails
+    PUBLIC_API_URL: str = "https://api.zentbookings.com"
+    NEWSLETTER_RATE_LIMIT: str = "5/300"
+    # weekly "new listings" email: Monday (0) at 09:00 Lagos time by default
+    NEWSLETTER_DIGEST_ENABLED: bool = True
+    NEWSLETTER_DIGEST_WEEKDAY: int = 0
+    NEWSLETTER_DIGEST_HOUR: int = 9
+    NEWSLETTER_DIGEST_MAX_LISTINGS: int = 6
     CORS_ORIGINS: str = (
         "https://zentbookings.com,https://www.zentbookings.com,"
         "http://localhost:5173,http://localhost:3000"
