@@ -226,3 +226,44 @@ async def test_newsletter_console_contract(client, admin_auth, email_sender):
     assert tooLong.status_code == 422
     nothing = (await client.post("/api/admin/newsletter/send", json={}, headers=admin_auth)).json()
     assert nothing["sentCount"] == 0 and "already sent" in nothing["message"]
+
+
+async def test_admin_escrow_list_shows_refund_state(
+    client,
+    admin_auth,
+    agent_auth,
+    fake_bachs,  # noqa: F811
+):
+    pid = await _listing(client, agent_auth["headers"])
+    kept = await _book(client, pid, start=10)
+    gone = await _book(client, pid, start=40)
+    await _pay(client, kept)
+    await _pay(client, gone)
+    await _guest_cancel(client, gone)
+
+    def by_booking(rows):
+        return {r["bookingId"]: r for r in rows}
+
+    rows = by_booking((await client.get("/api/admin/escrow", headers=admin_auth)).json())
+    assert (
+        rows[kept["booking"]["id"]]["reversedAmount"],
+        rows[kept["booking"]["id"]]["bookingStatus"],
+    ) == (0, "CONFIRMED")
+    assert rows[gone["booking"]["id"]]["bookingStatus"] == "CANCELLED"
+    assert rows[gone["booking"]["id"]]["reversedAmount"] == 0  # refund queued, not yet sent
+
+    pending = (await client.get("/api/admin/payment-adjustments", headers=admin_auth)).json()
+    refund = next(r for r in pending if r["type"] == "REFUND")
+    await client.patch(
+        f"/api/admin/payment-adjustments/{refund['id']}",
+        json={"status": "COMPLETED", "providerReference": "BACHS-1"},
+        headers=admin_auth,
+    )
+    paged = (await client.get("/api/admin/finance/escrow", headers=admin_auth)).json()[
+        "allocations"
+    ]
+    assert by_booking(paged)[gone["booking"]["id"]]["reversedAmount"] == refund["amount"]
+    done = (
+        await client.get(f"/api/admin/payments/{refund['paymentId']}", headers=admin_auth)
+    ).json()
+    assert any(a["providerReference"] == "BACHS-1" for a in done["adjustments"])

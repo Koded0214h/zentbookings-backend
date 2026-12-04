@@ -260,6 +260,9 @@ class EscrowAllocationOut(CamelModel):
     agent_percent: int
     currency: str
     created_at: datetime
+    # refunds and chargebacks already completed on this payment, and the booking's state
+    reversed_amount: int = 0
+    booking_status: str | None = None
 
 
 class AgentEscrowItem(CamelModel):

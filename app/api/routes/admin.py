@@ -13,7 +13,14 @@ from sqlalchemy import func, select
 from app.api.deps import AdminUser, DbSession
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.models.booking import Booking, EscrowAllocation, Payment, PayoutRequest, Wallet
+from app.models.booking import (
+    Booking,
+    EscrowAllocation,
+    Payment,
+    PaymentAdjustment,
+    PayoutRequest,
+    Wallet,
+)
 from app.models.engagement import NewsletterSubscriber
 from app.models.staff import AgentApplication, AuditLog
 from app.models.user import User
@@ -403,10 +410,48 @@ async def credit_agent_wallet(
     return AdminWalletOut.model_validate(wallet)
 
 
+async def _escrow_out(db, rows) -> list[EscrowAllocationOut]:
+    """Escrow rows with the refund state the console needs to tell cleared from refunded."""
+    if not rows:
+        return []
+    reversed_by_payment = dict(
+        (
+            await db.execute(
+                select(
+                    PaymentAdjustment.payment_id,
+                    func.coalesce(func.sum(PaymentAdjustment.amount), 0),
+                )
+                .where(
+                    PaymentAdjustment.payment_id.in_([r.payment_id for r in rows]),
+                    PaymentAdjustment.status == "COMPLETED",
+                    PaymentAdjustment.type.in_(wallet_service.REVERSAL_TYPES),
+                )
+                .group_by(PaymentAdjustment.payment_id)
+            )
+        ).all()
+    )
+    booking_status = dict(
+        (
+            await db.execute(
+                select(Booking.id, Booking.status).where(
+                    Booking.id.in_([r.booking_id for r in rows])
+                )
+            )
+        ).all()
+    )
+    out = []
+    for row in rows:
+        item = EscrowAllocationOut.model_validate(row)
+        item.reversed_amount = int(reversed_by_payment.get(row.payment_id, 0))
+        item.booking_status = booking_status.get(row.booking_id)
+        out.append(item)
+    return out
+
+
 @router.get("/escrow", response_model=list[EscrowAllocationOut])
 async def list_escrow(db: DbSession, _admin: AdminUser) -> list[EscrowAllocationOut]:
     rows = await db.scalars(select(EscrowAllocation).order_by(EscrowAllocation.created_at.desc()))
-    return [EscrowAllocationOut.model_validate(row) for row in rows.all()]
+    return await _escrow_out(db, rows.all())
 
 
 @router.get("/payouts", response_model=list[PayoutOut])
@@ -478,7 +523,7 @@ async def paginated_escrow(
         )
     ).all()
     return AdminEscrowListResponse(
-        allocations=[EscrowAllocationOut.model_validate(r) for r in rows],
+        allocations=await _escrow_out(db, list(rows)),
         total=total,
         page=page,
         limit=limit,
