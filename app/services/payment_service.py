@@ -178,7 +178,12 @@ async def list_user_payments(
             select(func.coalesce(func.sum(Payment.amount), 0))
             .select_from(Payment)
             .join(Booking, Booking.id == Payment.booking_id)
-            .where(mine, Payment.status == "SUCCESS", Payment.id.not_in(refunded))
+            .where(
+                mine,
+                Payment.status == "SUCCESS",
+                Payment.id.not_in(refunded),
+                Booking.status != "CANCELLED",
+            )
         )
         or 0
     )
@@ -202,7 +207,14 @@ async def list_user_payments(
             check_out=bk.check_out,
             amount=pay.amount,
             currency=pay.currency,
-            status="REFUNDED" if is_refunded else pay.status,
+            status=(
+                "REFUNDED"
+                if is_refunded
+                else "REFUND_PENDING"
+                if bk.status == "CANCELLED" and pay.status == "SUCCESS"
+                else pay.status
+            ),
+            booking_status=bk.status,
             provider=pay.provider,
             created_at=pay.created_at,
         )

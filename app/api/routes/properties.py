@@ -10,7 +10,8 @@ from app.api.deps import AdminUser, DbSession, StaffUser, require_roles
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.core.ratelimit import rate_limit
-from app.schemas.booking import BlockedDatesResponse, BlockedRange
+from app.models.property import Property
+from app.schemas.booking import BlockedDatesResponse, BlockedRange, RefundRule, StayQuoteOut
 from app.schemas.property import (
     PropertyCreate,
     PropertyListResponse,
@@ -84,6 +85,47 @@ async def list_properties(
         total_pages=total_pages,
     )
     return _conditional(request, payload.model_dump_json(by_alias=True))
+
+
+@router.get("/{property_id}/quote", response_model=StayQuoteOut, dependencies=_read_limit)
+async def quote_stay(
+    db: DbSession,
+    property_id: int,
+    check_in: Annotated[date, Query(alias="checkIn")],
+    check_out: Annotated[date, Query(alias="checkOut")],
+    guests: Annotated[int, Query(ge=1, le=100)] = 1,
+) -> StayQuoteOut:
+    """The server's price for a stay and whether it can be booked, so the booking form
+    shows exactly what will be charged (monthly and yearly listings are not per night)."""
+    prop = property_service.ensure_bookable(await db.get(Property, property_id))
+    await property_service.ensure_listed(db, prop)
+    price, reason = await booking_service.quote(
+        db, prop, check_in=check_in, check_out=check_out, guests=guests
+    )
+    if price is None:  # check-out not after check-in: nothing to price
+        price = booking_service.price_stay(prop, 0)
+    rules = [
+        RefundRule(days_before=d, percent=p)
+        for d, p in booking_service.REFUND_RULES.get(
+            prop.cancellation_policy, booking_service.REFUND_RULES["Flexible"]
+        )
+    ]
+    return StayQuoteOut(
+        property_id=prop.id,
+        period=prop.period,
+        nights=price.nights,
+        minimum_nights=booking_service.minimum_nights(prop),
+        price_per_night=price.price_per_night,
+        subtotal=price.subtotal,
+        cleaning_fee=price.cleaning_fee,
+        security_deposit=price.security_deposit,
+        processing_fee=price.processing_fee,
+        total=price.total,
+        available=reason is None,
+        reason=reason,
+        cancellation_policy=prop.cancellation_policy,
+        refund_rules=rules,
+    )
 
 
 @router.get("/{property_id}", response_model=PropertyOut, dependencies=_read_limit)

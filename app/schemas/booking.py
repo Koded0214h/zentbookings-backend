@@ -59,6 +59,51 @@ class BookingOut(CamelModel):
         return _iso_z(v)
 
 
+class RefundSummary(CamelModel):
+    """What a cancellation returns (or would return) to the guest."""
+
+    refund_amount: int  # share of the stay and cleaning fee
+    deposit_returned: int  # the security deposit always goes back
+    percent: int
+    policy: str
+    days_before_check_in: int
+    note: str
+
+
+class BookingCancelOut(BookingOut):
+    refund: RefundSummary | None = None
+
+
+class CancellationQuoteRequest(CamelModel):
+    confirmation_code: str = Field(min_length=1)
+    email: EmailStr
+
+
+class RefundRule(CamelModel):
+    days_before: int
+    percent: int
+
+
+class StayQuoteOut(CamelModel):
+    """The server's price for a stay: show this instead of doing the sums in the browser."""
+
+    property_id: int
+    period: str  # what `price` is quoted per: Per Night | Per Month | Per Year
+    nights: int
+    minimum_nights: int
+    price_per_night: int
+    subtotal: int
+    cleaning_fee: int
+    security_deposit: int
+    processing_fee: int
+    total: int
+    currency: str = "NGN"
+    available: bool
+    reason: str | None = None
+    cancellation_policy: str
+    refund_rules: list[RefundRule]
+
+
 class PaymentInit(CamelModel):
     authorization_url: str
     reference: str
@@ -126,8 +171,10 @@ class PaymentHistoryItem(CamelModel):
     check_out: date
     amount: int
     currency: str
-    # SUCCESS | PENDING | FAILED | REFUNDED
-    status: Literal["SUCCESS", "PENDING", "FAILED", "REFUNDED"]
+    # SUCCESS | PENDING | FAILED | REFUNDED (money sent back) | REFUND_PENDING (booking
+    # cancelled, refund queued)
+    status: Literal["SUCCESS", "PENDING", "FAILED", "REFUNDED", "REFUND_PENDING"]
+    booking_status: Status | None = None
     provider: str
     created_at: datetime | None = None
 
@@ -142,5 +189,6 @@ class PaymentHistoryResponse(CamelModel):
     page: int
     limit: int
     total_pages: int
-    # sum of SUCCESS payments (refunded ones excluded), in whole Naira
+    # money the guest currently has paid: SUCCESS payments on bookings that are still
+    # standing (cancelled or refunded ones excluded), in whole Naira
     total_paid: int

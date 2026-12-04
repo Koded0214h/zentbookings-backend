@@ -223,7 +223,14 @@ def newsletter_welcome(*, unsubscribe_url: str) -> RenderedEmail:
     )
 
 
-def weekly_digest(*, listings: list[dict], site_url: str, unsubscribe_url: str) -> RenderedEmail:
+def weekly_digest(
+    *,
+    listings: list[dict],
+    site_url: str,
+    unsubscribe_url: str,
+    intro: str | None = None,
+    subject: str | None = None,
+) -> RenderedEmail:
     """`listings`: dicts with id, title, location, price, period, image. Everything that
     comes from an agent is escaped; nothing here is invented."""
     from html import escape
@@ -250,16 +257,23 @@ def weekly_digest(*, listings: list[dict], site_url: str, unsubscribe_url: str) 
         lines.append(f"- {item['title']} ({item['location']}, {cost}): {url}")
     count = len(listings)
     heading = f"{count} new listing{'s' if count != 1 else ''} on Zent"
+    note = (
+        f"<p>{escape(intro.strip()).replace(chr(10), '<br>')}</p>"
+        if intro and intro.strip()
+        else ""
+    )
     body = (
-        f"<h2>{heading}</h2>{''.join(cards)}"
+        f"<h2>{heading}</h2>{note}{''.join(cards)}"
         f'<p><a href="{site_url}/properties">Browse all listings</a></p>'
         f'<p style="font-size:12px;color:#888">You get this because you subscribed at '
         f'zentbookings.com. <a href="{unsubscribe_url}">Unsubscribe</a></p>'
     )
     return RenderedEmail(
-        subject=f"New on Zent: {count} new listing{'s' if count != 1 else ''} this week",
+        subject=(subject or "").strip()
+        or f"New on Zent: {count} new listing{'s' if count != 1 else ''} this week",
         html=_WRAP.format(body=body),
         text=f"{heading}\n\n"
+        + (f"{intro.strip()}\n\n" if intro and intro.strip() else "")
         + "\n".join(lines)
         + f"\n\nBrowse all: {site_url}/properties\nUnsubscribe: {unsubscribe_url}",
     )

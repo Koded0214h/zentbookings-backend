@@ -72,11 +72,19 @@ def _card(p: Property) -> dict:
     }
 
 
-def render(listings: list[Property], *, unsubscribe: str):
+def render(
+    listings: list[Property],
+    *,
+    unsubscribe: str,
+    intro: str | None = None,
+    subject: str | None = None,
+):
     return tmpl.weekly_digest(
         listings=[_card(p) for p in listings],
         site_url=settings.FRONTEND_BASE_URL.rstrip("/"),
         unsubscribe_url=unsubscribe,
+        intro=intro,
+        subject=subject,
     )
 
 
@@ -103,6 +111,8 @@ async def send_digest(
     now: datetime | None = None,
     force: bool = False,
     test_to: str | None = None,
+    subject: str | None = None,
+    intro: str | None = None,
 ) -> DigestResult:
     """Email the newest listings to every active subscriber, at most once per week.
 
@@ -135,7 +145,7 @@ async def send_digest(
         return DigestResult(reason="no new listings")
 
     if test_to is not None:
-        rendered = render(listings, unsubscribe="#")
+        rendered = render(listings, unsubscribe="#", intro=intro, subject=subject)
         await sender.send(
             to=test_to, subject=rendered.subject, html=rendered.html, text=rendered.text
         )
@@ -160,7 +170,9 @@ async def send_digest(
 
     result = DigestResult(listings=len(listings))
     for sub in subscribers:
-        rendered = render(listings, unsubscribe=unsubscribe_url(sub.token))
+        rendered = render(
+            listings, unsubscribe=unsubscribe_url(sub.token), intro=intro, subject=subject
+        )
         try:
             await sender.send(
                 to=sub.email, subject=rendered.subject, html=rendered.html, text=rendered.text
@@ -185,8 +197,18 @@ async def summary(db: AsyncSession) -> dict:
         )
         or 0
     )
+    total = int(await db.scalar(select(func.count()).select_from(NewsletterSubscriber)) or 0)
+    since = last.sent_at if last else datetime.now(UTC) - timedelta(days=7)
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    recent = len(await new_listings(db, since=since, limit=100))
     return {
         "active": active,
+        "subscriber_count": active,
+        "active_subscribers": active,
+        "total_subscribers": total,
+        "count": active,
+        "recent_listings_count": recent,
         "last_sent_at": last.sent_at if last else None,
         "last_recipients": last.recipients if last else None,
         "last_failed": last.failed if last else None,

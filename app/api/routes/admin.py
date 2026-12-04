@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
-from fastapi.responses import HTMLResponse, StreamingResponse
-from pydantic import EmailStr
+from fastapi.responses import StreamingResponse
+from pydantic import EmailStr, Field
 from sqlalchemy import func, select
 
 from app.api.deps import AdminUser, DbSession
@@ -192,6 +192,12 @@ async def create_payment_adjustment(
 
 class NewsletterSummaryOut(CamelModel):
     active: int
+    # the same numbers under the names the console reads
+    subscriber_count: int
+    active_subscribers: int
+    total_subscribers: int
+    count: int
+    recent_listings_count: int
     enabled: bool
     last_sent_at: datetime | None = None
     last_recipients: int | None = None
@@ -202,6 +208,20 @@ class NewsletterSummaryOut(CamelModel):
 class DigestSendRequest(CamelModel):
     test_email: EmailStr | None = None  # send one copy here instead of to subscribers
     force: bool = False  # send again even though this week's digest already went out
+    subject: str | None = Field(default=None, max_length=150)  # replaces the usual subject
+    body: str | None = Field(default=None, max_length=2000)  # a note shown above the listings
+
+
+class DigestPreviewRequest(CamelModel):
+    subject: str | None = Field(default=None, max_length=150)
+    body: str | None = Field(default=None, max_length=2000)
+
+
+class DigestPreviewOut(CamelModel):
+    subject: str
+    html: str
+    text: str
+    recipient_count: int
 
 
 class DigestSendResult(CamelModel):
@@ -209,6 +229,10 @@ class DigestSendResult(CamelModel):
     failed: int
     listings: int
     reason: str | None = None
+    # the same result under the names the console reads
+    sent_count: int
+    recipient_count: int
+    message: str
 
 
 @router.get("/newsletter/summary", response_model=NewsletterSummaryOut)
@@ -216,13 +240,37 @@ async def newsletter_summary(db: DbSession, _admin: AdminUser) -> NewsletterSumm
     return NewsletterSummaryOut(**await newsletter_service.summary(db))
 
 
-@router.get("/newsletter/preview", response_class=HTMLResponse)
-async def newsletter_preview(db: DbSession, _admin: AdminUser) -> str:
-    """Exactly what subscribers would get now (or the newest listings if none are new)."""
+async def _preview(db, payload: DigestPreviewRequest | None) -> DigestPreviewOut:
     listings = await newsletter_service.new_listings(db, since=None)
     if not listings:
-        return "<p>There are no public listings yet, so no digest would be sent.</p>"
-    return newsletter_service.render(listings, unsubscribe="#").html
+        raise AppError(
+            409, "no_listings", "There are no public listings yet, so no digest would be sent."
+        )
+    rendered = newsletter_service.render(
+        listings,
+        unsubscribe="#",
+        intro=payload.body if payload else None,
+        subject=payload.subject if payload else None,
+    )
+    return DigestPreviewOut(
+        subject=rendered.subject,
+        html=rendered.html,
+        text=rendered.text,
+        recipient_count=len(await newsletter_service.active_subscribers(db)),
+    )
+
+
+@router.get("/newsletter/preview", response_model=DigestPreviewOut)
+async def newsletter_preview(db: DbSession, _admin: AdminUser) -> DigestPreviewOut:
+    """Exactly what subscribers would get now (or the newest listings if none are new)."""
+    return await _preview(db, None)
+
+
+@router.post("/newsletter/preview", response_model=DigestPreviewOut)
+async def newsletter_preview_with_edits(
+    payload: DigestPreviewRequest, db: DbSession, _admin: AdminUser
+) -> DigestPreviewOut:
+    return await _preview(db, payload)
 
 
 @router.post("/newsletter/send", response_model=DigestSendResult)
@@ -234,7 +282,12 @@ async def send_newsletter(
     request: Request,
 ) -> DigestSendResult:
     result = await newsletter_service.send_digest(
-        db, sender, force=payload.force, test_to=payload.test_email
+        db,
+        sender,
+        force=payload.force,
+        test_to=payload.test_email,
+        subject=payload.subject,
+        intro=payload.body,
     )
     await audit.record(
         db,
@@ -246,8 +299,17 @@ async def send_newsletter(
         ip=_ip(request),
     )
     await db.commit()
+    where = "your test address" if payload.test_email else f"{result.sent} subscriber(s)"
     return DigestSendResult(
-        sent=result.sent, failed=result.failed, listings=result.listings, reason=result.reason
+        sent=result.sent,
+        failed=result.failed,
+        listings=result.listings,
+        reason=result.reason,
+        sent_count=result.sent,
+        recipient_count=result.sent + result.failed,
+        message=(
+            f"Sent to {where}." if result.sent else f"Nothing sent: {result.reason or 'no reason'}."
+        ),
     )
 
 

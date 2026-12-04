@@ -11,12 +11,15 @@ from app.models.booking import Booking
 from app.models.property import Property
 from app.models.user import User
 from app.schemas.booking import (
+    BookingCancelOut,
     BookingCreate,
     BookingCreateResponse,
     BookingListResponse,
     BookingOut,
+    CancellationQuoteRequest,
     GuestBookingAction,
     PaymentInit,
+    RefundSummary,
 )
 from app.services import audit, auth_service, booking_service, oauth, payment_service, staff_service
 from app.services.booking_service import BookingFilters, BookingForbidden
@@ -107,9 +110,7 @@ async def list_bookings(
     property_id: Annotated[int | None, Query(alias="propertyId")] = None,
 ) -> BookingListResponse:
     # agents only see bookings on the properties they manage; admins see everything
-    scope = (
-        await staff_service.assigned_property_ids(db, user.id) if user.role == "agent" else None
-    )
+    scope = await staff_service.assigned_property_ids(db, user.id) if user.role == "agent" else None
     rows, total, pages = await booking_service.list_bookings(
         db,
         filters=BookingFilters(status=status_, property_id=property_id, property_ids=scope),
@@ -135,17 +136,68 @@ async def lookup_booking(payload: GuestBookingAction, db: DbSession) -> BookingO
     return BookingOut.model_validate(booking)
 
 
-@router.post("/cancel", response_model=BookingOut, dependencies=_lookup_limit)
+def _refund_summary(outcome, *, paid: bool) -> RefundSummary:
+    """Plain-language account of what a cancellation returns."""
+    if not paid:
+        note = "You haven't paid for this booking, so there is nothing to refund."
+    elif outcome.refund_amount:
+        note = (
+            f"{outcome.percent}% of your stay and cleaning fee (₦{outcome.refund_amount:,})"
+            + (
+                f" and your ₦{outcome.deposit_returned:,} deposit"
+                if outcome.deposit_returned
+                else ""
+            )
+            + " will be returned. The processing fee is not refundable."
+        )
+    elif outcome.deposit_returned:
+        note = (
+            f"Under the {outcome.policy} policy this stay is no longer refundable, but your "
+            f"₦{outcome.deposit_returned:,} security deposit will be returned."
+        )
+    else:
+        note = f"Under the {outcome.policy} policy this stay is no longer refundable."
+    return RefundSummary(
+        refund_amount=outcome.refund_amount,
+        deposit_returned=outcome.deposit_returned,
+        percent=outcome.percent,
+        policy=outcome.policy,
+        days_before_check_in=outcome.days_before,
+        note=note,
+    )
+
+
+async def _cancel_out(db, booking, outcome, *, was_paid: bool) -> BookingCancelOut:
+    return BookingCancelOut(
+        **BookingOut.model_validate(booking).model_dump(),
+        refund=_refund_summary(outcome, paid=was_paid) if was_paid else None,
+    )
+
+
+@router.post("/cancellation-quote", response_model=RefundSummary, dependencies=_lookup_limit)
+async def guest_cancellation_quote(
+    payload: CancellationQuoteRequest, db: DbSession
+) -> RefundSummary:
+    """What cancelling would return, for a guest who has their confirmation code."""
+    booking = await booking_service.get_booking_for_guest(
+        db, code=payload.confirmation_code, email=payload.email
+    )
+    outcome = await booking_service.cancellation_quote(db, booking)
+    return _refund_summary(outcome, paid=booking.status in ("CONFIRMED", "ACTIVE"))
+
+
+@router.post("/cancel", response_model=BookingCancelOut, dependencies=_lookup_limit)
 async def guest_cancel_booking(
     payload: GuestBookingAction, db: DbSession, background: BackgroundTasks, sender: SenderDep
 ) -> BookingOut:
     booking = await booking_service.get_booking_for_guest(
         db, code=payload.confirmation_code, email=payload.email
     )
+    was_paid = booking.status in ("CONFIRMED", "ACTIVE")
     outcome = await booking_service.cancel_booking(db, booking)
     await db.commit()
     await _queue_cancel_email(background, sender, db, booking, outcome)
-    return BookingOut.model_validate(booking)
+    return await _cancel_out(db, booking, outcome, was_paid=was_paid)
 
 
 @router.get("/{booking_id}", response_model=BookingOut)
@@ -156,7 +208,16 @@ async def get_booking(booking_id: str, db: DbSession, user: CurrentUser) -> Book
     return BookingOut.model_validate(booking)
 
 
-@router.delete("/{booking_id}", response_model=BookingOut)
+@router.get("/{booking_id}/cancellation-quote", response_model=RefundSummary)
+async def cancellation_quote(booking_id: str, db: DbSession, user: CurrentUser) -> RefundSummary:
+    booking = await booking_service.get_booking(db, booking_id)
+    if not _is_staff(user) and booking.user_id != user.id:
+        raise BookingForbidden()
+    outcome = await booking_service.cancellation_quote(db, booking, by_staff=_is_staff(user))
+    return _refund_summary(outcome, paid=booking.status in ("CONFIRMED", "ACTIVE"))
+
+
+@router.delete("/{booking_id}", response_model=BookingCancelOut)
 async def cancel_booking(
     booking_id: str,
     db: DbSession,
@@ -168,6 +229,7 @@ async def cancel_booking(
     booking = await booking_service.get_booking(db, booking_id)
     if not _is_staff(user) and booking.user_id != user.id:
         raise BookingForbidden()
+    was_paid = booking.status in ("CONFIRMED", "ACTIVE")
     outcome = await booking_service.cancel_booking(db, booking, by_staff=_is_staff(user))
     await audit.record(
         db,
@@ -180,4 +242,4 @@ async def cancel_booking(
     )
     await db.commit()
     await _queue_cancel_email(background, sender, db, booking, outcome)
-    return BookingOut.model_validate(booking)
+    return await _cancel_out(db, booking, outcome, was_paid=was_paid)
